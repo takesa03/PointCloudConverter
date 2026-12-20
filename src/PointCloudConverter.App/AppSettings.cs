@@ -1,0 +1,90 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using PointCloudConverter.Core;
+using PointCloudConverter.Core.Processing;
+
+namespace PointCloudConverter.App;
+
+/// <summary>パラメーターの組み合わせ（プリセット）</summary>
+public sealed class PresetData
+{
+    public string Name { get; set; } = "";
+    public double SpatialDistance { get; set; } = 0.3;
+    public int Precision { get; set; } = 2;
+    public SubsampleOrder Order { get; set; } = SubsampleOrder.Input;
+    public ShiftMode ShiftMode { get; set; } = ShiftMode.Auto;
+    public string ManualShift { get; set; } = "0,0,0";
+    public ColorMode ColorMode { get; set; } = ColorMode.Auto;
+
+    public override string ToString() => Name;
+}
+
+public sealed class FileEntry
+{
+    public string Path { get; set; } = "";
+    public bool Selected { get; set; } = true;
+}
+
+/// <summary>前回の状態とプリセット。exe と同じフォルダの settings.json に保存する</summary>
+public sealed class AppSettings
+{
+    public List<FileEntry> Files { get; set; } = new();
+    public PresetData Current { get; set; } = new() { Name = "(現在)" };
+    public bool UseCrop { get; set; }
+    public double CropMinX { get; set; }
+    public double CropMinY { get; set; }
+    public double CropMaxX { get; set; }
+    public double CropMaxY { get; set; }
+    public string OutputDirectory { get; set; } = "";
+    public string OutputFileName { get; set; } = "";
+    public bool AutoFileName { get; set; } = true;
+    public List<PresetData> Presets { get; set; } = new();
+    public double WindowWidth { get; set; } = 1400;
+    public double WindowHeight { get; set; } = 900;
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    public static string FilePath => Path.Combine(AppContext.BaseDirectory, "settings.json");
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json) ?? CreateDefault();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            // 壊れていたら既定値で始める（元のファイルは残す）
+            try { File.Copy(FilePath, FilePath + ".bad", overwrite: true); } catch (IOException) { }
+        }
+        return CreateDefault();
+    }
+
+    public void Save()
+    {
+        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static AppSettings CreateDefault()
+    {
+        const string unityData = @"D:\Original\unity\FSW_PointCloudVR\PointCloudData";
+        return new AppSettings
+        {
+            OutputDirectory = Directory.Exists(unityData) ? unityData : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Presets =
+            {
+                new PresetData { Name = "標準 0.3 m", SpatialDistance = 0.3 },
+                new PresetData { Name = "高密度 0.25 m", SpatialDistance = 0.25 },
+                new PresetData { Name = "軽量 0.5 m", SpatialDistance = 0.5 },
+                new PresetData { Name = "確認用 1.0 m", SpatialDistance = 1.0 },
+            },
+        };
+    }
+}

@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PointCloudConverter.App/PointCloudConverter.App.csproj" />
+    <Project Path="src/PointCloudConverter.Cli/PointCloudConverter.Cli.csproj" />
+    <Project Path="src/PointCloudConverter.Core/PointCloudConverter.Core.csproj" />
+  </Folder>
+</Solution>
