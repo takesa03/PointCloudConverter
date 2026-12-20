@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PointCloudConverter.Core\PointCloudConverter.Core.csproj" />
+    <ProjectReference Include="..\PointCloudConverter.Imagery\PointCloudConverter.Imagery.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

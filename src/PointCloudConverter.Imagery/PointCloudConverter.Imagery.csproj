@@ -1,0 +1,16 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\PointCloudConverter.Core\PointCloudConverter.Core.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <!-- 地理院タイルの JPEG を WPF の画像デコーダー（WIC）で読む。外部パッケージは使わない -->
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>PointCloudConverter.Imagery</RootNamespace>
+  </PropertyGroup>
+
+</Project>

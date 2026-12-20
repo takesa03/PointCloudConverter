@@ -152,9 +152,32 @@
                     </StackPanel>
 
                     <TextBlock Grid.Row="4" Text="色" Style="{StaticResource Label}"/>
-                    <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal">
-                        <ComboBox Width="160" ItemsSource="{Binding ColorOptions}" SelectedValuePath="Value"
-                                  DisplayMemberPath="Label" SelectedValue="{Binding ColorMode}"/>
+                    <StackPanel Grid.Row="4" Grid.Column="1">
+                        <StackPanel Orientation="Horizontal" Margin="0">
+                            <ComboBox Width="180" ItemsSource="{Binding ColorSourceOptions}" SelectedValuePath="Value"
+                                      DisplayMemberPath="Label" SelectedValue="{Binding ColorSource}"/>
+                            <ComboBox Width="140" Margin="6,0,0,0" ItemsSource="{Binding ColorOptions}" SelectedValuePath="Value"
+                                      DisplayMemberPath="Label" SelectedValue="{Binding ColorMode}"
+                                      IsEnabled="{Binding IsPhotoColor, Converter={StaticResource Not}}"
+                                      ToolTip="LAS の色の bit 数"/>
+                            <TextBlock Text="系" Style="{StaticResource Label}" Margin="10,0,6,0"/>
+                            <ComboBox Width="70" ItemsSource="{Binding ZoneOptions}" SelectedValuePath="Value"
+                                      DisplayMemberPath="Label" SelectedValue="{Binding Zone}"
+                                      IsEnabled="{Binding IsPhotoColor}"
+                                      ToolTip="平面直角座標系の系番号。自動はファイル名の先頭 2 桁（例: 07nc... = 7 系）"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                            <ComboBox Width="180" ItemsSource="{Binding PhotoOffsetOptions}" SelectedValuePath="Value"
+                                      DisplayMemberPath="Label" SelectedValue="{Binding PhotoOffsetMode}"
+                                      IsEnabled="{Binding IsPhotoColor}"
+                                      ToolTip="写真と点群の位置のずれ。指定は、色を取る写真の位置を東,北 (m) にずらします（例: 色を東へ 1 m 動かすなら -1,0）。自動は建物の縁から推定しますが、影などで外れることがあります"/>
+                            <TextBox Width="90" Margin="6,0,0,0" Text="{Binding PhotoOffsetText, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}"
+                                     IsEnabled="{Binding IsManualPhotoOffset}"
+                                     ToolTip="東,北（m）。点の色を、写真のこの量だけずらした位置から取ります"/>
+                            <TextBlock Text="東,北 (m)" Style="{StaticResource Hint}" Margin="6,0,0,0"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding PhotoHintText}" Style="{StaticResource Hint}" Margin="0,3,0,0"
+                                   TextWrapping="Wrap" MaxWidth="560" HorizontalAlignment="Left"/>
                     </StackPanel>
 
                     <TextBlock Grid.Row="5" Text="切り抜き" Style="{StaticResource Label}"/>
@@ -230,6 +253,9 @@
                 <DockPanel Grid.Row="1" Grid.Column="1" Margin="0,6,0,0" IsEnabled="{Binding IsRunning, Converter={StaticResource Not}}">
                     <CheckBox DockPanel.Dock="Right" Content="自動で付ける" IsChecked="{Binding AutoFileName}"
                               VerticalAlignment="Center" Margin="10,0,0,0"/>
+                    <ComboBox DockPanel.Dock="Right" Width="190" Margin="6,0,0,0" ItemsSource="{Binding FormatOptions}"
+                              SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding Format}"
+                              ToolTip="PCB はビューアがそのまま読めるバイナリ（読み込みが速い）。拡張子は形式に合わせて付け替えます"/>
                     <TextBox Text="{Binding OutputFileName, UpdateSourceTrigger=PropertyChanged}"
                              IsReadOnly="{Binding AutoFileName}"/>
                 </DockPanel>

@@ -8,7 +8,10 @@ using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using PointCloudConverter.Core;
+using PointCloudConverter.Core.Geo;
+using PointCloudConverter.Core.Las;
 using PointCloudConverter.Core.Processing;
+using PointCloudConverter.Imagery;
 
 namespace PointCloudConverter.App.ViewModels;
 
@@ -55,6 +58,7 @@ public sealed class MainViewModel : ObservableObject
         _outputDirectory = settings.OutputDirectory;
         _autoFileName = settings.AutoFileName;
         _outputFileName = settings.OutputFileName;
+        _format = settings.Format;
         foreach (var f in settings.Files.Where(f => File.Exists(f.Path)))
             AddFile(f.Path, f.Selected);
         UpdateAutoFileName();
@@ -88,9 +92,17 @@ public sealed class MainViewModel : ObservableObject
     {
         var dlg = new OpenFolderDialog { Title = "LAS ファイルのあるフォルダ", Multiselect = true };
         if (dlg.ShowDialog() != true) return;
-        foreach (var dir in dlg.FolderNames)
-            foreach (var f in Directory.GetFiles(dir, "*.las").Order(StringComparer.OrdinalIgnoreCase))
-                AddFile(f, true);
+        foreach (var dir in dlg.FolderNames) AddFolderFiles(dir);
+    }
+
+    /// <summary>フォルダとそのサブフォルダの LAS をすべて追加する</summary>
+    private void AddFolderFiles(string dir)
+    {
+        var files = LasFiles.FindInFolder(dir);
+        foreach (var f in files) AddFile(f, true);
+        AppendLog(files.Count == 0
+            ? $"{dir} とそのサブフォルダに LAS ファイルがありません"
+            : $"{dir} から {files.Count} ファイル（サブフォルダを含む）を追加しました");
     }
 
     private void AddFiles()
@@ -106,8 +118,7 @@ public sealed class MainViewModel : ObservableObject
         if (IsRunning) return;
         foreach (var p in paths)
         {
-            if (Directory.Exists(p))
-                foreach (var f in Directory.GetFiles(p, "*.las").Order(StringComparer.OrdinalIgnoreCase)) AddFile(f, true);
+            if (Directory.Exists(p)) AddFolderFiles(p);
             else if (File.Exists(p) && p.EndsWith(".las", StringComparison.OrdinalIgnoreCase)) AddFile(p, true);
         }
     }
@@ -139,6 +150,7 @@ public sealed class MainViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(SelectionSummary));
         OnPropertyChanged(nameof(AutoShiftText));
+        OnPropertyChanged(nameof(PhotoHintText));
         UpdateAutoFileName();
         CommandManagerInvalidate(); // ヘッダー読み込み完了などは入力イベントを伴わないので明示的に再評価する
     }
@@ -210,6 +222,83 @@ public sealed class MainViewModel : ObservableObject
     }
     public ColorMode ColorMode { get => _colorMode; set => Set(ref _colorMode, value); }
 
+    // ---- 色の取り方（LAS の色 / 航空写真）
+    public IReadOnlyList<Option<ColorSource>> ColorSourceOptions { get; } = new[]
+    {
+        new Option<ColorSource>(ColorSource.Las, "LAS の色"),
+        new Option<ColorSource>(ColorSource.Photo, "航空写真（国土地理院）"),
+    };
+    /// <summary>0 = ファイル名から推定、1〜19 = 平面直角座標の系番号</summary>
+    public IReadOnlyList<Option<int>> ZoneOptions { get; } =
+        new[] { new Option<int>(0, "自動") }
+            .Concat(Enumerable.Range(1, 19).Select(z => new Option<int>(z, $"{z} 系"))).ToArray();
+
+    private ColorSource _colorSource;
+    private int _zone;
+    public ColorSource ColorSource
+    {
+        get => _colorSource;
+        set { if (Set(ref _colorSource, value)) { OnPropertyChanged(nameof(IsPhotoColor)); OnPropertyChanged(nameof(IsManualPhotoOffset)); OnPropertyChanged(nameof(PhotoHintText)); UpdateAutoFileName(); } }
+    }
+    public bool IsPhotoColor => ColorSource == ColorSource.Photo;
+    public int Zone
+    {
+        get => _zone;
+        set { if (Set(ref _zone, value)) OnPropertyChanged(nameof(PhotoHintText)); }
+    }
+
+    // ---- 航空写真の位置の補正
+    public IReadOnlyList<Option<PhotoOffsetMode>> PhotoOffsetOptions { get; } = new[]
+    {
+        new Option<PhotoOffsetMode>(PhotoOffsetMode.None, "補正しない"),
+        new Option<PhotoOffsetMode>(PhotoOffsetMode.Manual, "ずらす量を指定"),
+        new Option<PhotoOffsetMode>(PhotoOffsetMode.Auto, "自動で推定（試験的）"),
+    };
+    private PhotoOffsetMode _photoOffsetMode = PhotoOffsetMode.None;
+    private string _photoOffsetText = "0,0";
+    public PhotoOffsetMode PhotoOffsetMode
+    {
+        get => _photoOffsetMode;
+        set { if (Set(ref _photoOffsetMode, value)) OnPropertyChanged(nameof(IsManualPhotoOffset)); }
+    }
+    public bool IsManualPhotoOffset => IsPhotoColor && PhotoOffsetMode == PhotoOffsetMode.Manual;
+    /// <summary>「東,北」（m）。点の色を写真の (x + 東, y + 北) から取る</summary>
+    public string PhotoOffsetText
+    {
+        get => _photoOffsetText;
+        set { ParseOffset(value); Set(ref _photoOffsetText, value); }
+    }
+    private static (double, double) ParseOffset(string s)
+    {
+        var p = s.Split(',');
+        if (p.Length != 2 || !double.TryParse(p[0], NumberStyles.Float, Inv, out double e) || !double.TryParse(p[1], NumberStyles.Float, Inv, out double n))
+            throw new ArgumentException("東,北 の形で入れてください（例: 1.5,0）");
+        return (e, n);
+    }
+
+    /// <summary>実際に使う系番号。決められなければ null</summary>
+    private int? EffectiveZone =>
+        Zone > 0 ? Zone
+        : SelectedFiles.Select(f => PlaneRectangular.GuessZoneFromFileName(f.Path)).FirstOrDefault(z => z != null);
+
+    /// <summary>航空写真の色付けの説明（系番号と最初の点の緯度経度）</summary>
+    public string PhotoHintText
+    {
+        get
+        {
+            if (!IsPhotoColor) return "";
+            if (EffectiveZone is not int zone) return "系番号をファイル名から推定できません。系を選んでください";
+            string head = Zone > 0 ? $"{zone} 系" : $"ファイル名から {zone} 系と推定";
+            var first = SelectedFiles.FirstOrDefault(f => f.IsReady);
+            if (first?.FirstPoint is { } p)
+            {
+                var (lat, lon) = PlaneRectangular.ToLatLon(zone, p.X, p.Y);
+                head += string.Create(Inv, $" → 北緯 {lat:0.0000}° 東経 {lon:0.0000}°");
+            }
+            return head + "。" + GsiTileStore.Credit;
+        }
+    }
+
     /// <summary>実際に使われるシフト量の説明</summary>
     public string AutoShiftText
     {
@@ -254,12 +343,17 @@ public sealed class MainViewModel : ObservableObject
         _manualShift = p.ManualShift;
         OnPropertyChanged(nameof(ManualShift));
         ColorMode = p.ColorMode;
+        ColorSource = p.ColorSource;
+        Zone = p.Zone;
+        PhotoOffsetMode = p.PhotoOffsetMode;
+        try { PhotoOffsetText = p.PhotoOffset; } catch (ArgumentException) { PhotoOffsetText = "0,0"; }
     }
 
     private PresetData CurrentAsPreset(string name) => new()
     {
         Name = name, SpatialDistance = SpatialDistance, Order = Order, Precision = Precision,
         ShiftMode = ShiftMode, ManualShift = ManualShift, ColorMode = ColorMode,
+        ColorSource = ColorSource, Zone = Zone, PhotoOffsetMode = PhotoOffsetMode, PhotoOffset = PhotoOffsetText,
     };
 
     private void SavePreset()
@@ -332,6 +426,21 @@ public sealed class MainViewModel : ObservableObject
     public string OutputDirectory { get => _outputDirectory; set { if (Set(ref _outputDirectory, value)) CommandManagerInvalidate(); } }
     public string OutputFileName { get => _outputFileName; set { if (Set(ref _outputFileName, value)) CommandManagerInvalidate(); } }
     public bool AutoFileName { get => _autoFileName; set { if (Set(ref _autoFileName, value)) UpdateAutoFileName(); } }
+
+    public IReadOnlyList<Option<OutputFormat>> FormatOptions { get; } = new[]
+    {
+        new Option<OutputFormat>(OutputFormat.Pcb, "PCB（ビューア用バイナリ）"),
+        new Option<OutputFormat>(OutputFormat.Txt, "TXT（ASC テキスト）"),
+        new Option<OutputFormat>(OutputFormat.Both, "PCB と TXT の両方"),
+    };
+    private OutputFormat _format = OutputFormat.Pcb;
+    public OutputFormat Format
+    {
+        get => _format;
+        set { if (Set(ref _format, value)) UpdateAutoFileName(); }
+    }
+
+    private static string ExtensionOf(OutputFormat f) => f == OutputFormat.Txt ? ".txt" : ".pcb";
     public RelayCommand BrowseOutputCommand { get; }
     public RelayCommand OpenOutputFolderCommand { get; }
 
@@ -342,7 +451,7 @@ public sealed class MainViewModel : ObservableObject
         var dirs = SelectedFiles.Select(f => Path.GetFileName(Path.GetDirectoryName(f.Path)) ?? "").Distinct().ToList();
         string prefix = dirs.Count == 1 && dirs[0].Length > 0 ? dirs[0] : "pointcloud";
         string d = SpatialDistance > 0 ? SpatialDistance.ToString("0.0##", Inv) : "all";
-        OutputFileName = $"{prefix}_export_{d}{(UseCrop ? "_crop" : "")}.txt";
+        OutputFileName = $"{prefix}_export_{d}{(IsPhotoColor ? "_photo" : "")}{(UseCrop ? "_crop" : "")}{ExtensionOf(Format)}";
     }
 
     private void BrowseOutput()
@@ -363,9 +472,12 @@ public sealed class MainViewModel : ObservableObject
     {
         get
         {
+            // 拡張子は出力形式に合わせる（.txt / .pcb 以外の拡張子は名前の一部とみなす）
             var name = OutputFileName.Trim();
-            if (name.Length > 0 && !name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) name += ".txt";
-            return Path.Combine(OutputDirectory, name);
+            var ext = Path.GetExtension(name);
+            if (ext.Equals(".txt", StringComparison.OrdinalIgnoreCase) || ext.Equals(".pcb", StringComparison.OrdinalIgnoreCase))
+                name = name[..^ext.Length];
+            return name.Length == 0 ? "" : Path.Combine(OutputDirectory, name + ExtensionOf(Format));
         }
     }
 
@@ -405,8 +517,9 @@ public sealed class MainViewModel : ObservableObject
     private async Task RunAsync()
     {
         string output = OutputPath;
-        if (File.Exists(output) &&
-            MessageBox.Show($"{output}\nは既にあります。上書きしますか？", "上書きの確認",
+        var existing = new ConvertOptions { OutputPath = output, Format = Format }.OutputFiles.Where(File.Exists).ToList();
+        if (existing.Count > 0 &&
+            MessageBox.Show($"{string.Join("\n", existing)}\nは既にあります。上書きしますか？", "上書きの確認",
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
             return;
 
@@ -414,6 +527,7 @@ public sealed class MainViewModel : ObservableObject
         {
             InputFiles = SelectedFiles.Select(f => f.Path).ToList(),
             OutputPath = output,
+            Format = Format,
             SpatialDistance = SpatialDistance,
             SubsampleOrder = Order,
             Precision = Precision,
@@ -422,6 +536,20 @@ public sealed class MainViewModel : ObservableObject
             ColorMode = ColorMode,
             Crop = CropRect,
         };
+        if (IsPhotoColor)
+        {
+            if (EffectiveZone is not int zone)
+            {
+                MessageBox.Show("平面直角座標の系番号をファイル名から推定できません。「系」を選んでください。", "航空写真の色付け",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            options.Colorizer = new GsiPhotoColorizer(zone)
+            {
+                OffsetMode = PhotoOffsetMode,
+                ManualOffset = PhotoOffsetMode == PhotoOffsetMode.Manual ? ParseOffset(PhotoOffsetText) : (0, 0),
+            };
+        }
 
         AppendLog(string.Create(Inv,
             $"開始: {options.InputFiles.Count} ファイル、間引き {SpatialDistance} m、小数 {Precision} 桁{(UseCrop ? "、切り抜きあり" : "")} → {output}"));
@@ -484,6 +612,7 @@ public sealed class MainViewModel : ObservableObject
         _settings.OutputDirectory = OutputDirectory;
         _settings.OutputFileName = OutputFileName;
         _settings.AutoFileName = AutoFileName;
+        _settings.Format = Format;
         _settings.Presets = Presets.ToList();
         _settings.WindowWidth = width;
         _settings.WindowHeight = height;

@@ -2,9 +2,11 @@
 using System.Globalization;
 using System.Text;
 using PointCloudConverter.Core;
+using PointCloudConverter.Core.Geo;
 using PointCloudConverter.Core.IO;
 using PointCloudConverter.Core.Las;
 using PointCloudConverter.Core.Processing;
+using PointCloudConverter.Imagery;
 
 namespace PointCloudConverter.Cli;
 
@@ -25,6 +27,8 @@ internal static class Program
                 "convert" => Convert(args[1..], cts.Token),
                 "info" => Info(args[1..]),
                 "stats" => Stats(args[1..], cts.Token),
+                "geo" => Geo(args[1..]),
+                "pcb-check" => PcbCheck(args[1..]),
                 _ => throw new ArgumentException($"不明なコマンド: {args[0]}"),
             };
         }
@@ -43,14 +47,20 @@ internal static class Program
             pcconv - LAS を統合・間引きして点群ビューア用の ASC テキストにする
 
               pcconv convert [オプション] <入力...>
-                  入力: LAS ファイル、フォルダ（中の *.las）、@リストファイル（1 行 1 パス）
-                  -o, --output <file>      出力ファイル（必須）
+                  入力: LAS ファイル、フォルダ（サブフォルダを含む *.las）、@リストファイル（1 行 1 パス）
+                  -o, --output <file>      出力ファイル（必須。拡張子は --format に合わせて付け替える）
+                  --format pcb|txt|both    出力形式（既定 pcb = ビューア用バイナリ、txt = ASC テキスト）
                   --spatial <m>            間引きの最小距離（既定 0.3、0 で間引かない）
                   --order input|morton     間引きで点を調べる順番（既定 input = CloudCompare と同じ）
                   --prec <n>               座標の小数桁数（既定 2）
                   --shift auto|none|x,y,z  座標シフト（既定 auto = CloudCompare の GLOBAL_SHIFT AUTO）
                   --color auto|8|16        LAS の色のビット数（既定 auto）
                   --crop minX,minY,maxX,maxY  元の座標系での切り抜き範囲
+                  --colorize las|photo     点の色（既定 las。photo = 国土地理院の航空写真で色付け）
+                  --zone <1〜19>           平面直角座標の系番号（既定はファイル名の先頭 2 桁から推定）
+                  --zoom <n>               航空写真のズーム（既定 18 = 約 0.5 m/画素）
+                  --photo-offset auto|none|東,北  航空写真の位置の補正（既定 none。東,北 は m で、色を取る写真の位置をずらす。auto は試験的）
+                  --align-csv <file>       auto の地域ごとの推定値を CSV に書く（確認用）
                   --bucket <m>             並列処理の単位（既定 50）
                   --threads <n>            並列数（既定 CPU 数）
 
@@ -66,6 +76,12 @@ internal static class Program
     {
         var o = new ConvertOptions();
         var inputs = new List<string>();
+        bool colorize = false;
+        int? zone = null;
+        int zoom = GsiPhotoColorizer.DefaultZoom;
+        var offsetMode = PhotoOffsetMode.None;
+        (double, double) manualOffset = (0, 0);
+        string? alignCsv = null;
         for (int i = 0; i < args.Length; i++)
         {
             string a = args[i];
@@ -75,6 +91,13 @@ internal static class Program
                 case "-o": case "--output": o.OutputPath = Next(); break;
                 case "--spatial": o.SpatialDistance = double.Parse(Next(), Inv); break;
                 case "--prec": o.Precision = int.Parse(Next(), Inv); break;
+                case "--format":
+                    o.Format = Next() switch
+                    {
+                        "pcb" => OutputFormat.Pcb, "txt" => OutputFormat.Txt, "both" => OutputFormat.Both,
+                        var v => throw new ArgumentException($"--format の値が不正: {v}（pcb / txt / both）"),
+                    };
+                    break;
                 case "--order":
                     o.SubsampleOrder = Next() switch
                     {
@@ -96,6 +119,30 @@ internal static class Program
                     };
                     break;
                 case "--crop": o.Crop = Rect2d.Parse(Next()); break;
+                case "--colorize":
+                    colorize = Next() switch
+                    {
+                        "las" => false, "photo" => true,
+                        var v => throw new ArgumentException($"--colorize の値が不正: {v}（las か photo）"),
+                    };
+                    break;
+                case "--zone": zone = int.Parse(Next(), Inv); break;
+                case "--zoom": zoom = int.Parse(Next(), Inv); break;
+                case "--photo-offset":
+                    {
+                        var v = Next();
+                        if (v == "auto") offsetMode = PhotoOffsetMode.Auto;
+                        else if (v == "none") offsetMode = PhotoOffsetMode.None;
+                        else
+                        {
+                            var parts = v.Split(',');
+                            if (parts.Length != 2) throw new ArgumentException("--photo-offset は auto / none / 東,北（m）");
+                            offsetMode = PhotoOffsetMode.Manual;
+                            manualOffset = (double.Parse(parts[0], Inv), double.Parse(parts[1], Inv));
+                        }
+                        break;
+                    }
+                case "--align-csv": alignCsv = Next(); break;
                 case "--bucket": o.BucketSize = double.Parse(Next(), Inv); break;
                 case "--threads": o.MaxParallelism = Math.Max(1, int.Parse(Next(), Inv)); break;
                 default:
@@ -105,8 +152,17 @@ internal static class Program
             }
         }
         o.InputFiles = ExpandInputs(inputs);
+        if (colorize)
+        {
+            zone ??= PlaneRectangular.GuessZoneFromFileName(o.InputFiles[0])
+                     ?? throw new ArgumentException("ファイル名から平面直角座標の系番号を推定できません。--zone で指定してください");
+            o.Colorizer = new GsiPhotoColorizer(zone.Value, zoom)
+            {
+                OffsetMode = offsetMode, ManualOffset = manualOffset, AlignmentCsvPath = alignCsv,
+            };
+        }
 
-        Console.WriteLine($"入力 {o.InputFiles.Count} ファイル → {o.OutputPath}");
+        Console.WriteLine($"入力 {o.InputFiles.Count} ファイル → {string.Join(", ", o.OutputFiles)}");
         Console.WriteLine(string.Create(Inv,
             $"間引き {o.SpatialDistance} m / 小数 {o.Precision} 桁 / シフト {o.ShiftMode}{(o.ShiftMode == ShiftMode.Manual ? " " + o.ManualShift : "")} / 色 {o.ColorMode}"));
         if (o.Crop is { } c) Console.WriteLine(string.Create(Inv, $"切り抜き X {c.MinX}〜{c.MaxX}, Y {c.MinY}〜{c.MaxY}"));
@@ -132,7 +188,7 @@ internal static class Program
             入力点数     : {r.InputPoints:N0}{(r.CroppedOut > 0 ? $"（切り抜きで除外 {r.CroppedOut:N0}）" : "")}
             出力点数     : {r.OutputPoints:N0}（{100.0 * r.OutputPoints / Math.Max(1, r.InputPoints - r.CroppedOut):0.0}%）
             出力範囲     : {r.OutputBounds}
-            時間         : 読み込み {r.ReadTime.TotalSeconds:0.0}s / 間引き {r.SubsampleTime.TotalSeconds:0.0}s / 書き出し {r.WriteTime.TotalSeconds:0.0}s / 計 {total.Elapsed.TotalSeconds:0.0}s
+            時間         : 読み込み {r.ReadTime.TotalSeconds:0.0}s / 間引き {r.SubsampleTime.TotalSeconds:0.0}s{(o.Colorizer != null ? $" / 色付け {r.ColorizeTime.TotalSeconds:0.0}s" : "")} / 書き出し {r.WriteTime.TotalSeconds:0.0}s / 計 {total.Elapsed.TotalSeconds:0.0}s
             """));
         return 0;
     }
@@ -154,7 +210,7 @@ internal static class Program
                 }
             }
             else if (Directory.Exists(a))
-                files.AddRange(Directory.GetFiles(a, "*.las").Order(StringComparer.OrdinalIgnoreCase));
+                files.AddRange(LasFiles.FindInFolder(a));
             else if (File.Exists(a)) files.Add(a);
             else throw new FileNotFoundException($"入力が見つかりません: {a}");
         }
@@ -182,6 +238,58 @@ internal static class Program
         var first = headers.Select(LasReader.ReadFirstPoint).FirstOrDefault(p => p != null);
         Console.WriteLine(string.Create(Inv, $"合計 {headers.Count} ファイル {sum:N0} 点、範囲 {all}"));
         if (first is { } f) Console.WriteLine($"最初の点 {f} → 自動シフト量 {GlobalShift.Suggest(f)}");
+        if (PlaneRectangular.GuessZoneFromFileName(files[0]) is int zone && first is { } fp)
+        {
+            var (lat, lon) = PlaneRectangular.ToLatLon(zone, fp.X, fp.Y);
+            Console.WriteLine(string.Create(Inv, $"ファイル名から {zone} 系と推定 → 最初の点は 北緯 {lat:0.000000}° 東経 {lon:0.000000}°"));
+        }
+        return 0;
+    }
+
+    // ---------------------------------------------------------------- geo（座標変換の検算）
+    // ---------------------------------------------------------------- pcb-check（.pcb の検証）
+    private static int PcbCheck(string[] args)
+    {
+        if (args.Length is not (1 or 3) || (args.Length == 3 && args[1] != "--txt"))
+            throw new ArgumentException("pcb-check <file.pcb> [--txt 同じ変換の file.txt]");
+        var sw = Stopwatch.StartNew();
+        var d = PcbReader.Read(args[0]);
+        Console.WriteLine(string.Create(Inv, $"点数 {d.Points:N0} / ブロック {d.Blocks.Length:N0}（一辺 {d.CellSize} m）/ {d.FileBytes:N0} バイト（読み込み {sw.Elapsed.TotalSeconds:0.0}s）"));
+        var errors = PcbReader.Validate(d);
+        foreach (var e in errors) Console.WriteLine("NG: " + e);
+        if (errors.Count == 0) Console.WriteLine("OK: 連続配置・セル分け・範囲・色の範囲");
+        Console.WriteLine(string.Create(Inv, $"シャッフル: 先頭 10% の重心のずれ 最大 {PcbReader.ShuffleSkew(d) * 100:0.00}%（ブロックの大きさ比、1000 点以上のブロック）"));
+
+        if (args.Length == 3)
+        {
+            // 並びによらない点の集合のハッシュで、.txt を読んだ点と同じかを比べる
+            static ulong H(float x, float y, float z, float r, float g, float b)
+            {
+                ulong h = 1469598103934665603UL;
+                foreach (float v in new[] { x, y, z, r, g, b }) { h ^= BitConverter.SingleToUInt32Bits(v); h *= 1099511628211UL; h ^= h >> 29; }
+                return h * 0x9E3779B97F4A7C15UL;
+            }
+            ulong hp = 0;
+            for (int i = 0; i < d.Points; i++)
+                hp += H(d.Positions[3 * i], d.Positions[3 * i + 2], d.Positions[3 * i + 1], d.Colors[3 * i], d.Colors[3 * i + 1], d.Colors[3 * i + 2]);
+            ulong ht = 0;
+            long nt = AscReader.ReadChunks(args[2], span => { foreach (var p in span) ht += H(p.X, p.Y, p.Z, p.R, p.G, p.B); });
+            bool same = nt == d.Points && ht == hp;
+            Console.WriteLine(same ? $"OK: {args[2]} と同じ点の集まり（{nt:N0} 点）" : $"NG: {args[2]} と違う（txt {nt:N0} 点）");
+            if (!same) errors.Add("txt と不一致");
+        }
+        return errors.Count == 0 ? 0 : 1;
+    }
+
+    private static int Geo(string[] args)
+    {
+        if (args.Length != 3) throw new ArgumentException("pcconv geo <系番号> <東 (LAS の X)> <北 (LAS の Y)>");
+        int zone = int.Parse(args[0], Inv);
+        double e = double.Parse(args[1], Inv), n = double.Parse(args[2], Inv);
+        var (lat, lon) = PlaneRectangular.ToLatLon(zone, e, n);
+        var (e2, n2) = PlaneRectangular.FromLatLon(zone, lat, lon);
+        Console.WriteLine(string.Create(Inv, $"{zone} 系 東 {e:0.000} 北 {n:0.000} → 北緯 {lat:0.000000000}° 東経 {lon:0.000000000}°"));
+        Console.WriteLine(string.Create(Inv, $"逆変換 東 {e2:0.0000} 北 {n2:0.0000}（差 {Math.Abs(e2 - e) * 1000:0.000} mm / {Math.Abs(n2 - n) * 1000:0.000} mm）"));
         return 0;
     }
 

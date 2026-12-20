@@ -3,8 +3,12 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using PointCloudConverter.Core;
 using PointCloudConverter.Core.Processing;
+using PointCloudConverter.Imagery;
 
 namespace PointCloudConverter.App;
+
+/// <summary>点の色をどこから取るか</summary>
+public enum ColorSource { Las, Photo }
 
 /// <summary>パラメーターの組み合わせ（プリセット）</summary>
 public sealed class PresetData
@@ -16,6 +20,13 @@ public sealed class PresetData
     public ShiftMode ShiftMode { get; set; } = ShiftMode.Auto;
     public string ManualShift { get; set; } = "0,0,0";
     public ColorMode ColorMode { get; set; } = ColorMode.Auto;
+    public ColorSource ColorSource { get; set; } = ColorSource.Las;
+    /// <summary>平面直角座標の系番号（0 = ファイル名から推定）</summary>
+    public int Zone { get; set; }
+    /// <summary>航空写真の位置の補正（既定は補正しない）</summary>
+    public PhotoOffsetMode PhotoOffsetMode { get; set; } = PhotoOffsetMode.None;
+    /// <summary>補正を指定するときのずらし量「東,北」（m）</summary>
+    public string PhotoOffset { get; set; } = "0,0";
 
     public override string ToString() => Name;
 }
@@ -39,6 +50,8 @@ public sealed class AppSettings
     public string OutputDirectory { get; set; } = "";
     public string OutputFileName { get; set; } = "";
     public bool AutoFileName { get; set; } = true;
+    /// <summary>出力形式（既定は ビューア用バイナリ .pcb）</summary>
+    public OutputFormat Format { get; set; } = OutputFormat.Pcb;
     public List<PresetData> Presets { get; set; } = new();
     public double WindowWidth { get; set; } = 1400;
     public double WindowHeight { get; set; } = 900;

@@ -14,11 +14,33 @@ public enum ColorMode
     Bits16,
 }
 
+public enum OutputFormat
+{
+    /// <summary>ビューア用バイナリ .pcb（ブロック分割・シャッフル済み）</summary>
+    Pcb,
+    /// <summary>CloudCompare 互換の ASC テキスト .txt</summary>
+    Txt,
+    /// <summary>.pcb と .txt の両方</summary>
+    Both,
+}
+
 /// <summary>変換の設定。既定値は fsw の export*.cmd と同じ（SPATIAL 0.3、PREC 2、GLOBAL_SHIFT AUTO）</summary>
 public sealed class ConvertOptions
 {
     public List<string> InputFiles { get; set; } = new();
+    /// <summary>出力ファイル。拡張子は Format に合わせて付け替える（Both なら .txt と .pcb の 2 つ）</summary>
     public string OutputPath { get; set; } = "";
+    public OutputFormat Format { get; set; } = OutputFormat.Pcb;
+    /// <summary>.pcb のブロックの一辺（m）。ビューアの blockSize と同じ 100 にする</summary>
+    public float PcbCellSize { get; set; } = PcbWriter.DefaultCellSize;
+
+    /// <summary>実際に書き出すファイル（.txt、.pcb の順）</summary>
+    public IReadOnlyList<string> OutputFiles => Format switch
+    {
+        OutputFormat.Txt => new[] { Path.ChangeExtension(OutputPath, ".txt") },
+        OutputFormat.Pcb => new[] { Path.ChangeExtension(OutputPath, ".pcb") },
+        _ => new[] { Path.ChangeExtension(OutputPath, ".txt"), Path.ChangeExtension(OutputPath, ".pcb") },
+    };
     /// <summary>間引きの最小距離（m）。0 なら間引かない</summary>
     public double SpatialDistance { get; set; } = 0.3;
     /// <summary>間引きで点を調べる順番（既定は CloudCompare と同じ入力順）</summary>
@@ -28,6 +50,8 @@ public sealed class ConvertOptions
     public ShiftMode ShiftMode { get; set; } = ShiftMode.Auto;
     public Vector3d ManualShift { get; set; }
     public ColorMode ColorMode { get; set; } = ColorMode.Auto;
+    /// <summary>間引いたあとの点に色を付け直す処理（航空写真など）。null なら LAS の色のまま</summary>
+    public IPointColorizer? Colorizer { get; set; }
     /// <summary>切り抜き範囲（元の座標系の XY）。null なら全体</summary>
     public Rect2d? Crop { get; set; }
     /// <summary>並列処理の単位とする水平ブロックの一辺（m）</summary>
@@ -47,6 +71,7 @@ public sealed class ConvertResult
     public Bounds3d OutputBounds { get; init; }
     public TimeSpan ReadTime { get; init; }
     public TimeSpan SubsampleTime { get; init; }
+    public TimeSpan ColorizeTime { get; init; }
     public TimeSpan WriteTime { get; init; }
     public List<string> Warnings { get; init; } = new();
 }
@@ -192,6 +217,16 @@ public sealed class ConvertJob
             (d, t) => Report("間引き", (double)d / Math.Max(1, t)), cancel);
         var subsampleTime = sw.Elapsed;
 
+        // 5b. 色付け（航空写真など）
+        var colorizeTime = TimeSpan.Zero;
+        if (_o.Colorizer is { } colorizer)
+        {
+            sw.Restart();
+            var blocks = results.Where(r => r != null && r.Count > 0).Select(r => r!.Points).ToList();
+            colorizer.Colorize(blocks, shift, Report, cancel);
+            colorizeTime = sw.Elapsed;
+        }
+
         var outBounds = Bounds3d.Empty;
         foreach (var r in results)
         {
@@ -201,8 +236,22 @@ public sealed class ConvertJob
 
         // 6. 書き出し
         sw.Restart();
-        long written = AscWriter.Write(_o.OutputPath, results, _o.Precision, _o.MaxParallelism,
-            (d, t) => Report("書き出し", (double)d / Math.Max(1, t)), cancel);
+        long written = results.Sum(r => (long)(r?.Count ?? 0));
+        foreach (var file in _o.OutputFiles)
+        {
+            if (file.EndsWith(".pcb", StringComparison.OrdinalIgnoreCase))
+            {
+                var s = PcbWriter.Write(file, results, _o.Precision, _o.PcbCellSize, _o.MaxParallelism,
+                    (d, t) => Report("書き出し (pcb)", (double)d / Math.Max(1, t)), cancel);
+                Report("書き出し (pcb)", 1, $"{Path.GetFileName(file)}: {s.Points:N0} 点、{s.CellSize:0.###} m のブロック {s.Blocks:N0} 個");
+            }
+            else
+            {
+                AscWriter.Write(file, results, _o.Precision, _o.MaxParallelism,
+                    (d, t) => Report("書き出し (txt)", (double)d / Math.Max(1, t)), cancel);
+                Report("書き出し (txt)", 1, $"{Path.GetFileName(file)}: {written:N0} 点");
+            }
+        }
         var writeTime = sw.Elapsed;
         Report("完了", 1);
 
@@ -215,6 +264,7 @@ public sealed class ConvertJob
             OutputBounds = outBounds,
             ReadTime = readTime,
             SubsampleTime = subsampleTime,
+            ColorizeTime = colorizeTime,
             WriteTime = writeTime,
             Warnings = warnings,
         };
