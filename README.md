@@ -1,6 +1,8 @@
 # PointCloudConverter
 
-LAS 点群を統合・間引きして、FSW_PointCloudVR（`PointCloudData\*.txt`）で読める ASC テキストにするツール。
+<img src="assets/AppIcon.png" width="128" alt="PointCloudConverter のアイコン">
+
+LAS 点群を統合・間引きして、自作の点群ビューア PointCloudViewerVR で読める `.pcb`（既定）または ASC テキストにする Windows 用ツール（C# / WPF、コマンドライン版つき）。
 これまで CloudCompare のコマンドラインで行っていた次の処理と同じ出力を作る。
 
 ```
@@ -12,11 +14,15 @@ CloudCompare -SILENT -AUTO_SAVE OFF -O -GLOBAL_SHIFT AUTO a.las -O ... ^
 
 | プロジェクト | 内容 |
 |---|---|
-| `src/PointCloudConverter.Core` | LAS 読み込み、座標シフト、間引き、ASC 書き出し（UI 非依存） |
-| `src/PointCloudConverter.Cli` | コマンドライン版 `pcconv.exe` |
+| `src/PointCloudConverter.Core` | LAS 読み込み、座標シフト、間引き、.pcb / ASC 書き出し（UI 非依存） |
 | `src/PointCloudConverter.Imagery` | 国土地理院の航空写真タイルの取得と色付け（WPF の画像デコーダーを使うため Windows 用） |
 | `src/PointCloudConverter.Cli` | コマンドライン版 `pcconv.exe` |
 | `src/PointCloudConverter.App` | WPF 版 `PointCloudConverter.exe` |
+
+## 動作環境
+
+- Windows 10 / 11
+- .NET 10（ビルドには .NET 10 SDK）
 
 ## 航空写真で色付け
 
@@ -52,7 +58,8 @@ CloudCompare -SILENT -AUTO_SAVE OFF -O -GLOBAL_SHIFT AUTO a.las -O ... ^
 - **パラメーター**: 間引き距離・処理順・小数桁数・座標シフト・色（LAS の色 / 航空写真と系番号）。組み合わせはプリセットとして保存できる。
   自動シフト量は最初に選ばれているファイルの最初の点から計算して表示する
 - **切り抜き**: 数値入力・地図のドラッグ・「選択タイルの範囲にする」で指定。範囲にかからないファイルは読まない
-- **出力**: 既定の出力先は `D:\Original\unity\FSW_PointCloudVR\PointCloudData`。
+- **出力**: 既定の出力先は `D:\Original\Claude\PointCloudViewerVR\PointCloudData`（点群ビューア PointCloudViewerVR のデータフォルダ）。このフォルダがない PC ではドキュメントフォルダ。
+  前回の出力先が旧フォルダ `D:\Original\unity\FSW_PointCloudVR\PointCloudData` なら、起動時に新しいフォルダへ切り替える。
   ファイル名は既存の名前に合わせて自動で付く（例: `fsw_export_0.3.txt`、切り抜きありなら `_crop` 付き）。
   上書き前に確認し、中断・失敗時は書きかけのファイルを残さない
 - 前回の状態とプリセットは exe と同じフォルダの `settings.json` に保存される。
@@ -104,3 +111,16 @@ $pc = ".\src\PointCloudConverter.Cli\bin\Release\net10.0-windows\pcconv.exe"
 
 範囲（シフト後）と色の範囲は完全に一致した。最近傍距離の分布もほぼ同じ。
 fsw（1.5 億点）の 0.3 m 変換は約 7 秒（32 スレッド）。
+
+## バージョン
+
+- 番号は `Major.Minor.Build.Revision`。Major.Minor.Build は `src/PointCloudConverter.App` と `src/PointCloudConverter.Cli` の csproj の
+  `VersionMajorMinorBuild` を手で書き換える（2 つをそろえる）。Revision はビルドのたびに各プロジェクトの `revision.txt` が 1 つ増える
+- GUI はタイトルバー、CLI は `pcconv --version` で表示する。リリースの区切りには `v1.0.0` のようなタグを付ける
+
+## ライセンス
+
+MIT License. 詳細は [LICENSE](LICENSE) を参照してください。
+
+航空写真のタイルは本リポジトリに含まれず、実行時に国土地理院から取得します。色付けした結果を公開するときは、
+「国土地理院（地理院タイル・全国最新写真（シームレス））」の出典を明記してください。

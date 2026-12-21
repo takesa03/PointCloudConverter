@@ -69,7 +69,15 @@ public sealed class AppSettings
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json) ?? CreateDefault();
+            {
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json);
+                if (s == null) return CreateDefault();
+                // ビューアが移動したので、旧フォルダを出力先にしていたら新しいフォルダへ
+                if (string.Equals(s.OutputDirectory?.TrimEnd('\\'), OldViewerData, StringComparison.OrdinalIgnoreCase)
+                    && !Directory.Exists(OldViewerData) && Directory.Exists(ViewerData))
+                    s.OutputDirectory = ViewerData;
+                return s;
+            }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -85,12 +93,15 @@ public sealed class AppSettings
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>点群ビューア（PointCloudViewerVR）のデータフォルダ</summary>
+    public const string ViewerData = @"D:\Original\Claude\PointCloudViewerVR\PointCloudData";
+    private const string OldViewerData = @"D:\Original\unity\FSW_PointCloudVR\PointCloudData";
+
     private static AppSettings CreateDefault()
     {
-        const string unityData = @"D:\Original\unity\FSW_PointCloudVR\PointCloudData";
         return new AppSettings
         {
-            OutputDirectory = Directory.Exists(unityData) ? unityData : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            OutputDirectory = Directory.Exists(ViewerData) ? ViewerData : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             Presets =
             {
                 new PresetData { Name = "標準 0.3 m", SpatialDistance = 0.3 },

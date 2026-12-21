@@ -18,6 +18,7 @@ internal static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
         if (args.Length == 0 || args[0] is "-h" or "--help" or "help") { Usage(); return 0; }
+        if (args[0] is "--version" or "version") { Console.WriteLine($"pcconv {Version}"); return 0; }
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         try
@@ -41,10 +42,13 @@ internal static class Program
         }
     }
 
+    private static string Version => System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "";
+
     private static void Usage()
     {
+        Console.WriteLine($"pcconv {Version}");
         Console.WriteLine("""
-            pcconv - LAS を統合・間引きして点群ビューア用の ASC テキストにする
+            pcconv - LAS を統合・間引きして点群ビューア用の .pcb / ASC テキストにする
 
               pcconv convert [オプション] <入力...>
                   入力: LAS ファイル、フォルダ（サブフォルダを含む *.las）、@リストファイル（1 行 1 パス）

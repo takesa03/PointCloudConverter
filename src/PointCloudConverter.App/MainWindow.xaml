@@ -4,6 +4,7 @@
         xmlns:vm="clr-namespace:PointCloudConverter.App.ViewModels"
         xmlns:c="clr-namespace:PointCloudConverter.App.Controls"
         Title="点群変換ツール（LAS → 点群ビューア用 ASC）"
+        Icon="AppIcon.ico"
         Width="1400" Height="900" MinWidth="1000" MinHeight="650"
         AllowDrop="True" Drop="Window_Drop" DragOver="Window_DragOver"
         FontFamily="Yu Gothic UI" FontSize="13">

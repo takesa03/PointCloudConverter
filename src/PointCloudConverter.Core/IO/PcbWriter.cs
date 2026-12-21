@@ -5,8 +5,8 @@ using PointCloudConverter.Core.Processing;
 namespace PointCloudConverter.Core.IO;
 
 /// <summary>
-/// FSW_PointCloudVR の点群バイナリ形式 .pcb（version 1）を書き出す。
-/// 仕様: D:\Original\unity\FSW_PointCloudVR\docs\pcb_format.md
+/// 点群ビューア PointCloudViewerVR（旧 FSW_PointCloudVR）の点群バイナリ形式 .pcb（version 1）を書き出す。
+/// 仕様: D:\Original\Claude\PointCloudViewerVR\docs\pcb_format.md
 ///
 ///   ヘッダ  : uint32 "PCB1" / int32 version=1 / int32 点数 N / float cellSize / int32 ブロック数 B
 ///   ブロック: int32 start, int32 count, float center xyz, float size xyz（32 バイト × B）
