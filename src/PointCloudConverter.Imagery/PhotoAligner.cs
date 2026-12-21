@@ -139,13 +139,14 @@ public sealed class PhotoAligner
             Parallel.For(1, H - 1, po, iy =>
             {
                 Span<float> v = stackalloc float[8];
+                ReadOnlySpan<int> around = stackalloc int[] { -W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1 };
                 for (int ix = 1; ix < W - 1; ix++)
                 {
                     int i = iy * W + ix;
                     if (dsm[i] != Empty) continue;
                     int n = 0;
-                    foreach (int j in stackalloc int[] { i - W - 1, i - W, i - W + 1, i - 1, i + 1, i + W - 1, i + W, i + W + 1 })
-                        if (dsm[j] != Empty) v[n++] = dsm[j];
+                    foreach (int o in around)
+                        if (dsm[i + o] != Empty) v[n++] = dsm[i + o];
                     if (n >= 4) { v[..n].Sort(); filled[i] = v[n / 2]; }
                 }
             });
