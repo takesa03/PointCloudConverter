@@ -41,6 +41,10 @@ public sealed class ConvertOptions
         OutputFormat.Pcb => new[] { Path.ChangeExtension(OutputPath, ".pcb") },
         _ => new[] { Path.ChangeExtension(OutputPath, ".txt"), Path.ChangeExtension(OutputPath, ".pcb") },
     };
+    /// <summary>入力・設定・結果をまとめたテキストも書き出す</summary>
+    public bool WriteMetadata { get; set; }
+    /// <summary>メタ情報のファイル（中身はテキスト）。ビューアは .txt をすべて点群とみなすので、.info にする</summary>
+    public string MetadataFile => Path.ChangeExtension(OutputPath, ".info");
     /// <summary>間引きの最小距離（m）。0 なら間引かない</summary>
     public double SpatialDistance { get; set; } = 0.3;
     /// <summary>間引きで点を調べる順番（既定は CloudCompare と同じ入力順）</summary>
@@ -69,8 +73,8 @@ public sealed class ConvertResult
     public Vector3d Shift { get; init; }
     /// <summary>出力した点の範囲（シフト後の座標）</summary>
     public Bounds3d OutputBounds { get; init; }
+    /// <summary>読み込みと間引きにかかった時間（並行して進める）</summary>
     public TimeSpan ReadTime { get; init; }
-    public TimeSpan SubsampleTime { get; init; }
     public TimeSpan ColorizeTime { get; init; }
     public TimeSpan WriteTime { get; init; }
     public List<string> Warnings { get; init; } = new();
@@ -139,84 +143,29 @@ public sealed class ConvertJob
         double cell = _o.SpatialDistance > 0 ? _o.SpatialDistance : _o.BucketSize;
         var grid = new CellGrid(shifted, cell, _o.BucketSize);
 
-        // 4. 読み込みとバケット分け
+        // 4. 読み込みながら間引く
         var sw = Stopwatch.StartNew();
-        var segments = new List<PointChunkList>?[grid.BucketCount];
-        var perFile = new (int file, PointChunkList?[] buckets)[headers.Count];
-        long totalBytes = headers.Sum(h => (long)h.PointCount * h.PointRecordLength), readBytes = 0;
         long inputPoints = 0, croppedOut = 0;
-        var colorInfo = new string[headers.Count];
-
-        var po = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(_o.MaxParallelism, 8), CancellationToken = cancel };
-        Parallel.For(0, headers.Count, po, fi =>
+        BucketPoints?[] results;
+        var trust = new BoundsTrust[headers.Count];
+        while (true)
         {
-            var h = headers[fi];
-            bool color16 = _o.ColorMode switch
+            try
             {
-                ColorMode.Bits16 => true,
-                ColorMode.Bits8 => false,
-                _ => LasReader.DetectColor16(h),
-            };
-            colorInfo[fi] = !h.HasColor ? "色なし" : color16 ? "16bit" : "8bit";
-            var local = new PointChunkList?[grid.BucketCount];
-            long cropped = 0;
-            int rec = h.PointRecordLength, rgb = h.RgbOffset;
-            double sx = h.Scale.X, sy = h.Scale.Y, sz = h.Scale.Z;
-            double ox = h.Offset.X, oy = h.Offset.Y, oz = h.Offset.Z;
-            var crop = _o.Crop;
-            ulong n = LasReader.ReadChunks(h, 1 << 18, (span, count) =>
+                results = ReadAndThin(headers, shift, grid, trust, warnings, out inputPoints, out croppedOut, cancel);
+                break;
+            }
+            catch (HeaderBoundsException ex)
             {
-                for (int i = 0; i < count; i++)
-                {
-                    var r = span.Slice(i * rec, rec);
-                    double x = BinaryPrimitives.ReadInt32LittleEndian(r) * sx + ox;
-                    double y = BinaryPrimitives.ReadInt32LittleEndian(r[4..]) * sy + oy;
-                    double z = BinaryPrimitives.ReadInt32LittleEndian(r[8..]) * sz + oz;
-                    if (crop is { } c && !c.Contains(x, y)) { cropped++; continue; }
-                    byte cr = 255, cg = 255, cb = 255;
-                    if (rgb >= 0)
-                    {
-                        var col = r.Slice(rgb, 6);
-                        int vr = BinaryPrimitives.ReadUInt16LittleEndian(col);
-                        int vg = BinaryPrimitives.ReadUInt16LittleEndian(col[2..]);
-                        int vb = BinaryPrimitives.ReadUInt16LittleEndian(col[4..]);
-                        if (color16) { vr >>= 8; vg >>= 8; vb >>= 8; }
-                        cr = (byte)Math.Min(vr, 255); cg = (byte)Math.Min(vg, 255); cb = (byte)Math.Min(vb, 255);
-                    }
-                    // CloudCompare と同じく、double で計算してシフトしてから float にする
-                    var p = new CloudPoint((float)(x + shift.X), (float)(y + shift.Y), (float)(z + shift.Z), cr, cg, cb);
-                    int b = grid.BucketOf(p);
-                    (local[b] ??= new PointChunkList()).Add(p);
-                }
-            }, bytes =>
-            {
-                long done = Interlocked.Add(ref readBytes, bytes);
-                Report("読み込み", (double)done / Math.Max(1, totalBytes));
-            }, cancel);
-
-            if (n < h.PointCount)
-                lock (warnings) warnings.Add($"{Path.GetFileName(h.Path)}: ヘッダーの点数 {h.PointCount} に対し {n} 点しか読めませんでした");
-            Interlocked.Add(ref inputPoints, (long)n);
-            Interlocked.Add(ref croppedOut, cropped);
-            perFile[fi] = (fi, local);
-        });
-
-        // ファイル順にまとめる（並列読み込みでも結果が毎回同じになるように）
-        foreach (var (_, local) in perFile)
-            for (int b = 0; b < local.Length; b++)
-                if (local[b] is { } c) (segments[b] ??= new()).Add(c);
-        perFile = null!;
+                // そのファイルの点がどこに入るか分からないので、最初に読むことにしてやり直す
+                Report("読み込み・間引き", 0, $"{ex.Message}。このファイルを先に読む方法でやり直します");
+                trust[ex.File] = ex.FarAway ? BoundsTrust.Wrong : BoundsTrust.Loose;
+                // 何度もやり直すより、残りもまとめて疑う方が早い
+                if (trust.Count(t => t != BoundsTrust.Ok) > 3)
+                    for (int i = 0; i < trust.Length; i++) if (trust[i] == BoundsTrust.Ok) trust[i] = BoundsTrust.Loose;
+            }
+        }
         var readTime = sw.Elapsed;
-        for (int i = 0; i < headers.Count; i++)
-            if (colorInfo[i] == "色なし")
-                warnings.Add($"{Path.GetFileName(headers[i].Path)}: 色を持たない形式 {headers[i].PointFormat} のため白にしました");
-
-        // 5. 間引き
-        sw.Restart();
-        var results = SpatialSubsampler.Run(grid, segments, _o.SpatialDistance, _o.SubsampleOrder, _o.MaxParallelism,
-            (d, t) => Report("間引き", (double)d / Math.Max(1, t)), cancel);
-        var subsampleTime = sw.Elapsed;
-
         // 5b. 色付け（航空写真など）
         var colorizeTime = TimeSpan.Zero;
         if (_o.Colorizer is { } colorizer)
@@ -253,9 +202,8 @@ public sealed class ConvertJob
             }
         }
         var writeTime = sw.Elapsed;
-        Report("完了", 1);
 
-        return new ConvertResult
+        var result = new ConvertResult
         {
             InputPoints = inputPoints,
             CroppedOut = croppedOut,
@@ -263,11 +211,135 @@ public sealed class ConvertJob
             Shift = shift,
             OutputBounds = outBounds,
             ReadTime = readTime,
-            SubsampleTime = subsampleTime,
             ColorizeTime = colorizeTime,
             WriteTime = writeTime,
             Warnings = warnings,
         };
+        if (_o.WriteMetadata)
+        {
+            try
+            {
+                MetadataWriter.Write(_o.MetadataFile, _o, result, headers);
+                Report("メタ情報", 1, $"メタ情報: {_o.MetadataFile}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                warnings.Add($"メタ情報を書けませんでした: {ex.Message}"); // 点群は書けているので失敗にはしない
+            }
+        }
+        Report("完了", 1);
+        return result;
+    }
+
+    /// <summary>LAS のヘッダーに書かれた範囲をどこまで信じるか</summary>
+    private enum BoundsTrust
+    {
+        Ok,
+        /// <summary>範囲の近くにはみ出した点がある</summary>
+        Loose,
+        /// <summary>範囲がまったく違う。離れた点も壊れた点とはみなさない</summary>
+        Wrong,
+    }
+
+    /// <summary>ヘッダーの範囲からこれより離れた点は、少数なら壊れた記録とみなして除く（m）</summary>
+    private const double BrokenPointDistance = 1000;
+
+    /// <summary>ファイルを読みながら、必要な点がそろったバケットから順に間引く</summary>
+    private BucketPoints?[] ReadAndThin(List<LasHeader> headers, Vector3d shift, CellGrid grid, BoundsTrust[] trust,
+        List<string> warnings, out long inputPoints, out long croppedOut, CancellationToken cancel)
+    {
+        const double margin = 1.0; // ヘッダーの範囲の丸めに備える（m）
+        var rects = headers.Select((h, i) =>
+        {
+            if (trust[i] != BoundsTrust.Ok) return (0, 0, grid.BucketsX - 1, grid.BucketsY - 1);
+            var b = h.Bounds.Offset(shift);
+            int k = grid.CellsPerBucket;
+            return (grid.CellX((float)(b.Min.X - margin)) / k, grid.CellY((float)(b.Min.Y - margin)) / k,
+                    grid.CellX((float)(b.Max.X + margin)) / k, grid.CellY((float)(b.Max.Y + margin)) / k);
+        }).ToArray();
+
+        // 長い方の軸に沿って端から読む。読みかけの部分との境目が短くなり、待たせる点が減る
+        var all = Bounds3d.Empty;
+        foreach (var h in headers) all.Encapsulate(h.Bounds);
+        bool alongX = all.Max.X - all.Min.X >= all.Max.Y - all.Min.Y;
+        var readOrder = Enumerable.Range(0, headers.Count)
+            .OrderBy(i => trust[i] == BoundsTrust.Ok) // 範囲の分からないファイルは、ほかを待たせないよう先に読む
+            .ThenBy(i => Math.Round((alongX ? headers[i].Bounds.Min.X : headers[i].Bounds.Min.Y) / 10))
+            .ThenBy(i => alongX ? headers[i].Bounds.Min.Y : headers[i].Bounds.Min.X)
+            .ThenBy(i => i);
+
+        long totalBytes = headers.Sum(h => (long)h.PointCount * h.PointRecordLength), readBytes = 0;
+        long input = 0, croppedAll = 0;
+        var fileWarnings = new List<string>[headers.Count];
+
+        var pipeline = new StreamingPipeline(grid, rects, readOrder, _o.SpatialDistance, _o.SubsampleOrder, cancel);
+        var results = pipeline.Run(_o.MaxParallelism, Math.Min(_o.MaxParallelism, 8), (fi, add) =>
+        {
+            var h = headers[fi];
+            var warn = fileWarnings[fi] = new List<string>();
+            bool color16 = _o.ColorMode switch
+            {
+                ColorMode.Bits16 => true,
+                ColorMode.Bits8 => false,
+                _ => LasReader.DetectColor16(h),
+            };
+            var local = new PointChunkList?[grid.BucketCount];
+            var touched = new List<int>();
+            long cropped = 0, broken = 0;
+            bool checkFar = trust[fi] != BoundsTrust.Wrong;
+            double farX0 = h.Bounds.Min.X - BrokenPointDistance, farX1 = h.Bounds.Max.X + BrokenPointDistance;
+            double farY0 = h.Bounds.Min.Y - BrokenPointDistance, farY1 = h.Bounds.Max.Y + BrokenPointDistance;
+            double farZ0 = h.Bounds.Min.Z - BrokenPointDistance, farZ1 = h.Bounds.Max.Z + BrokenPointDistance;
+            int rec = h.PointRecordLength, rgb = h.RgbOffset;
+            double sx = h.Scale.X, sy = h.Scale.Y, sz = h.Scale.Z;
+            double ox = h.Offset.X, oy = h.Offset.Y, oz = h.Offset.Z;
+            var crop = _o.Crop;
+            ulong n = LasReader.ReadChunks(h, 1 << 18, (span, count) =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var r = span.Slice(i * rec, rec);
+                    double x = BinaryPrimitives.ReadInt32LittleEndian(r) * sx + ox;
+                    double y = BinaryPrimitives.ReadInt32LittleEndian(r[4..]) * sy + oy;
+                    double z = BinaryPrimitives.ReadInt32LittleEndian(r[8..]) * sz + oz;
+                    if (checkFar && (x < farX0 || x > farX1 || y < farY0 || y > farY1 || z < farZ0 || z > farZ1)) { broken++; continue; }
+                    if (crop is { } c && !c.Contains(x, y)) { cropped++; continue; }
+                    byte cr = 255, cg = 255, cb = 255;
+                    if (rgb >= 0)
+                    {
+                        var col = r.Slice(rgb, 6);
+                        int vr = BinaryPrimitives.ReadUInt16LittleEndian(col);
+                        int vg = BinaryPrimitives.ReadUInt16LittleEndian(col[2..]);
+                        int vb = BinaryPrimitives.ReadUInt16LittleEndian(col[4..]);
+                        if (color16) { vr >>= 8; vg >>= 8; vb >>= 8; }
+                        cr = (byte)Math.Min(vr, 255); cg = (byte)Math.Min(vg, 255); cb = (byte)Math.Min(vb, 255);
+                    }
+                    // CloudCompare と同じく、double で計算してシフトしてから float にする
+                    var p = new CloudPoint((float)(x + shift.X), (float)(y + shift.Y), (float)(z + shift.Z), cr, cg, cb);
+                    int b = grid.BucketOf(p);
+                    if (local[b] == null) { local[b] = new PointChunkList(); touched.Add(b); }
+                    local[b]!.Add(p);
+                }
+            }, bytes =>
+            {
+                long done = Interlocked.Add(ref readBytes, bytes);
+                Report("読み込み・間引き", (double)done / Math.Max(1, totalBytes));
+            }, cancel);
+
+            // 離れた点が多いときは、点ではなくヘッダーの方が誤っている
+            if (broken * 100 > (long)n) throw new HeaderBoundsException(h.Path, fi, farAway: true);
+            if (broken > 0) warn.Add($"{Path.GetFileName(h.Path)}: 位置が範囲から大きく外れた {broken:N0} 点を、壊れた記録とみなして除きました");
+            foreach (int b in touched) add(b, local[b]!);
+            if (n < h.PointCount) warn.Add($"{Path.GetFileName(h.Path)}: ヘッダーの点数 {h.PointCount} に対し {n} 点しか読めませんでした");
+            if (!h.HasColor) warn.Add($"{Path.GetFileName(h.Path)}: 色を持たない形式 {h.PointFormat} のため白にしました");
+            Interlocked.Add(ref input, (long)n);
+            Interlocked.Add(ref croppedAll, cropped);
+        }, fi => headers[fi].Path);
+
+        foreach (var w in fileWarnings) if (w != null) warnings.AddRange(w);
+        inputPoints = input;
+        croppedOut = croppedAll;
+        return results;
     }
 
     private void Report(string stage, double fraction, string? message = null) =>

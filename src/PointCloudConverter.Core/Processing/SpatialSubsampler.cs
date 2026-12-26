@@ -15,8 +15,10 @@ public enum SubsampleOrder
 public sealed class BucketPoints
 {
     public required CloudPoint[] Points { get; init; }
-    public long[]? Keys { get; init; }
+    public long[]? Keys { get; set; }
     public int Count => Points.Length;
+    /// <summary>隣のバケットからの参照が終わったら、キーのメモリを返す</summary>
+    internal void DropKeys() => Keys = null;
 }
 
 /// <summary>
@@ -29,38 +31,15 @@ public sealed class BucketPoints
 /// </summary>
 public static class SpatialSubsampler
 {
-    public static BucketPoints?[] Run(CellGrid grid, List<PointChunkList>?[] segments, double minDistance,
-        SubsampleOrder order, int maxParallelism, Action<long, long>? progress, CancellationToken cancel)
-    {
-        var results = new BucketPoints?[grid.BucketCount];
-        long total = 0, done = 0;
-        foreach (var s in segments) if (s != null) foreach (var c in s) total += c.Count;
+    /// <summary>1 バケットを間引く。segs はファイル順。results には処理済みの隣のバケットが入っていること</summary>
+    internal static BucketPoints Thin(CellGrid grid, int b, List<PointChunkList> segs, double minDistance,
+        SubsampleOrder order, BucketPoints?[] results) =>
+        minDistance > 0
+            ? ProcessBucket(grid, b, segs, minDistance, order, results)
+            : new BucketPoints { Points = Concat(segs) };
 
-        var po = new ParallelOptions { MaxDegreeOfParallelism = maxParallelism, CancellationToken = cancel };
-        for (int color = 0; color < 4; color++)
-        {
-            var list = new List<int>();
-            for (int b = 0; b < grid.BucketCount; b++)
-                if (segments[b] != null && Color(grid, b) == color) list.Add(b);
-
-            Parallel.ForEach(list, po, b =>
-            {
-                var segs = segments[b]!;
-                var r = minDistance > 0
-                    ? ProcessBucket(grid, b, segs, minDistance, order, results)
-                    : new BucketPoints { Points = Concat(segs) };
-                long n = 0;
-                foreach (var c in segs) n += c.Count;
-                results[b] = r;
-                segments[b] = null; // 入力はもう使わない
-                progress?.Invoke(Interlocked.Add(ref done, n), total);
-            });
-        }
-        return results;
-    }
-
-    private static int Color(CellGrid g, int b) => (b % g.BucketsX & 1) | ((b / g.BucketsX & 1) << 1);
-
+    /// <summary>市松模様の色番号（0〜3）。番号の小さいバケットから処理する</summary>
+    internal static int Color(CellGrid g, int b) => (b % g.BucketsX & 1) | ((b / g.BucketsX & 1) << 1);
     private static CloudPoint[] Concat(List<PointChunkList> segs)
     {
         long n = 0;
@@ -68,7 +47,11 @@ public static class SpatialSubsampler
         if (n > Array.MaxLength) throw new InvalidOperationException("1 バケットの点数が多すぎます。バケットを小さくしてください");
         var pts = new CloudPoint[n];
         int o = 0;
-        foreach (var c in segs) o += c.CopyTo(pts.AsSpan(o));
+        foreach (var c in segs)
+        {
+            o += c.CopyTo(pts.AsSpan(o));
+            c.Release();
+        }
         return pts;
     }
 

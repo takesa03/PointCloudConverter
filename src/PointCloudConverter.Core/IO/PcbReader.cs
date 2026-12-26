@@ -82,7 +82,9 @@ public static class PcbReader
                 x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); z0 = Math.Min(z0, z); z1 = Math.Max(z1, z);
             }
             if (!seenCells.Add(cell)) errors.Add($"セル {cell} が 2 つのブロックに分かれています");
-            const float tol = 1e-3f;
+            // 原点から遠いと float の刻みが 1 mm より粗くなる（16 km を超えると約 2 mm）
+            float far = Math.Max(Math.Max(Math.Max(Math.Abs(x0), Math.Abs(x1)), Math.Max(Math.Abs(z0), Math.Abs(z1))), Math.Max(Math.Abs(y0), Math.Abs(y1)));
+            float tol = Math.Max(1e-3f, (MathF.BitIncrement(far) - far) * 1.5f);
             if (Math.Abs(b.Cx - b.Sx / 2 - x0) > tol || Math.Abs(b.Cx + b.Sx / 2 - x1) > tol ||
                 Math.Abs(b.Cy - b.Sy / 2 - y0) > tol || Math.Abs(b.Cy + b.Sy / 2 - y1) > tol ||
                 Math.Abs(b.Cz - b.Sz / 2 - z0) > tol || Math.Abs(b.Cz + b.Sz / 2 - z1) > tol)

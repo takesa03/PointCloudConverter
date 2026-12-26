@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using PointCloudConverter.Core;
@@ -54,6 +54,7 @@ internal static class Program
                   入力: LAS ファイル、フォルダ（サブフォルダを含む *.las）、@リストファイル（1 行 1 パス）
                   -o, --output <file>      出力ファイル（必須。拡張子は --format に合わせて付け替える）
                   --format pcb|txt|both    出力形式（既定 pcb = ビューア用バイナリ、txt = ASC テキスト）
+                  --meta                   入力・設定・結果を <出力名>.info（テキスト）にも書く
                   --spatial <m>            間引きの最小距離（既定 0.3、0 で間引かない）
                   --order input|morton     間引きで点を調べる順番（既定 input = CloudCompare と同じ）
                   --prec <n>               座標の小数桁数（既定 2）
@@ -63,7 +64,7 @@ internal static class Program
                   --colorize las|photo     点の色（既定 las。photo = 国土地理院の航空写真で色付け）
                   --zone <1〜19>           平面直角座標の系番号（既定はファイル名の先頭 2 桁から推定）
                   --zoom <n>               航空写真のズーム（既定 18 = 約 0.5 m/画素）
-                  --photo-offset auto|none|東,北  航空写真の位置の補正（既定 none。東,北 は m で、色を取る写真の位置をずらす。auto は試験的）
+                  --photo-offset auto|none|東,北  航空写真の位置の補正（既定 none。東,北 は色を動かす量 m で、東・北が正。auto は試験的）
                   --align-csv <file>       auto の地域ごとの推定値を CSV に書く（確認用）
                   --bucket <m>             並列処理の単位（既定 50）
                   --threads <n>            並列数（既定 CPU 数）
@@ -94,6 +95,7 @@ internal static class Program
             {
                 case "-o": case "--output": o.OutputPath = Next(); break;
                 case "--spatial": o.SpatialDistance = double.Parse(Next(), Inv); break;
+                case "--meta": o.WriteMetadata = true; break;
                 case "--prec": o.Precision = int.Parse(Next(), Inv); break;
                 case "--format":
                     o.Format = Next() switch
@@ -192,7 +194,7 @@ internal static class Program
             入力点数     : {r.InputPoints:N0}{(r.CroppedOut > 0 ? $"（切り抜きで除外 {r.CroppedOut:N0}）" : "")}
             出力点数     : {r.OutputPoints:N0}（{100.0 * r.OutputPoints / Math.Max(1, r.InputPoints - r.CroppedOut):0.0}%）
             出力範囲     : {r.OutputBounds}
-            時間         : 読み込み {r.ReadTime.TotalSeconds:0.0}s / 間引き {r.SubsampleTime.TotalSeconds:0.0}s{(o.Colorizer != null ? $" / 色付け {r.ColorizeTime.TotalSeconds:0.0}s" : "")} / 書き出し {r.WriteTime.TotalSeconds:0.0}s / 計 {total.Elapsed.TotalSeconds:0.0}s
+            時間         : 読み込み・間引き {r.ReadTime.TotalSeconds:0.0}s{(o.Colorizer != null ? $" / 色付け {r.ColorizeTime.TotalSeconds:0.0}s" : "")} / 書き出し {r.WriteTime.TotalSeconds:0.0}s / 計 {total.Elapsed.TotalSeconds:0.0}s
             """));
         return 0;
     }

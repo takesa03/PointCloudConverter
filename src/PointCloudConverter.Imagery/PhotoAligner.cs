@@ -14,6 +14,7 @@ namespace PointCloudConverter.Imagery;
 /// 4. 信頼できる地域の値を近所の中央値でならし、信頼できない地域は近所か全体の値で埋める
 ///
 /// 結果の (Dx, Dy) は「点 (x, y) の色は写真の (x + Dx, y + Dy) にある」という意味（東・北が正、m）。
+/// 画面・ログ・CSV には、手入力の指定（GsiPhotoColorizer.ManualOffset）と同じ「色を動かす量」＝符号を逆にした値を出す。
 /// 高さ別（低い 2〜6 m・中 6〜15 m・高い 15 m〜）の値も出すので、建物の倒れ込み（高いほどずれる）かどうかも分かる。
 /// </summary>
 public sealed class PhotoAligner
@@ -72,27 +73,27 @@ public sealed class PhotoAligner
 
         public IEnumerable<string> Summary()
         {
-            yield return string.Create(Inv, $"位置合わせ: 地域 {Regions.Count(r => r.Edges > 0)} 個のうち {ReliableCount} 個で推定、全体 東 {GlobalDx:+0.00;-0.00} m 北 {GlobalDy:+0.00;-0.00} m");
+            yield return string.Create(Inv, $"位置合わせ: 地域 {Regions.Count(r => r.Edges > 0)} 個のうち {ReliableCount} 個で推定、全体で色を東へ {0 - GlobalDx:+0.00;-0.00} m 北へ {0 - GlobalDy:+0.00;-0.00} m 移動");
             for (int c = 1; c < ByClass.Length; c++)
             {
                 var k = ByClass[c];
                 if (k.Edges > 0)
-                    yield return string.Create(Inv, $"　{ClassNames[c]}の段差（{k.Edges:N0} セル）: 東 {k.Dx:+0.00;-0.00} m 北 {k.Dy:+0.00;-0.00} m（一致度 {k.Score:0.000}）");
+                    yield return string.Create(Inv, $"　{ClassNames[c]}の段差（{k.Edges:N0} セル）: 東へ {0 - k.Dx:+0.00;-0.00} m 北へ {0 - k.Dy:+0.00;-0.00} m（一致度 {k.Score:0.000}）");
             }
             var rel = Regions.Where(r => r.Reliable).ToArray();
             if (rel.Length >= 3)
             {
                 double P(IEnumerable<double> v, double q) { var s = v.OrderBy(t => t).ToArray(); return s[(int)Math.Round(q * (s.Length - 1))]; }
                 yield return string.Create(Inv,
-                    $"　地域ごとのばらつき（10〜90%）: 東 {P(rel.Select(r => r.Dx), 0.1):+0.0;-0.0}〜{P(rel.Select(r => r.Dx), 0.9):+0.0;-0.0} m、北 {P(rel.Select(r => r.Dy), 0.1):+0.0;-0.0}〜{P(rel.Select(r => r.Dy), 0.9):+0.0;-0.0} m");
+                    $"　地域ごとのばらつき（10〜90%）: 東へ {P(rel.Select(r => 0 - r.Dx), 0.1):+0.0;-0.0}〜{P(rel.Select(r => 0 - r.Dx), 0.9):+0.0;-0.0} m、北へ {P(rel.Select(r => 0 - r.Dy), 0.1):+0.0;-0.0}〜{P(rel.Select(r => 0 - r.Dy), 0.9):+0.0;-0.0} m");
             }
         }
 
         public string ToCsv()
         {
-            var sb = new StringBuilder("ix,iy,center_x,center_y,edges,dx,dy,score,ratio,reliable,final_dx,final_dy\n");
+            var sb = new StringBuilder("ix,iy,center_x,center_y,edges,color_east,color_north,score,ratio,reliable,final_color_east,final_color_north\n");
             foreach (var r in Regions.Where(r => r.Edges > 0))
-                sb.Append(string.Create(Inv, $"{r.Ix},{r.Iy},{r.CenterX:0},{r.CenterY:0},{r.Edges},{r.Dx:0.00},{r.Dy:0.00},{r.Score:0.0000},{r.Ratio:0.000},{(r.Reliable ? 1 : 0)},{r.FinalDx:0.00},{r.FinalDy:0.00}\n"));
+                sb.Append(string.Create(Inv, $"{r.Ix},{r.Iy},{r.CenterX:0},{r.CenterY:0},{r.Edges},{0 - r.Dx:0.00},{0 - r.Dy:0.00},{r.Score:0.0000},{r.Ratio:0.000},{(r.Reliable ? 1 : 0)},{0 - r.FinalDx:0.00},{0 - r.FinalDy:0.00}\n"));
             return sb.ToString();
         }
     }

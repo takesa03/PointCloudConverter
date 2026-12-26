@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -25,7 +26,7 @@ public sealed class PresetData
     public int Zone { get; set; }
     /// <summary>航空写真の位置の補正（既定は補正しない）</summary>
     public PhotoOffsetMode PhotoOffsetMode { get; set; } = PhotoOffsetMode.None;
-    /// <summary>補正を指定するときのずらし量「東,北」（m）</summary>
+    /// <summary>補正を指定するときに色を動かす量「東,北」（m、東・北が正）</summary>
     public string PhotoOffset { get; set; } = "0,0";
 
     public override string ToString() => Name;
@@ -40,6 +41,10 @@ public sealed class FileEntry
 /// <summary>前回の状態とプリセット。exe と同じフォルダの settings.json に保存する</summary>
 public sealed class AppSettings
 {
+    /// <summary>設定の形の版。1 = PhotoOffset が「色を動かす量」。書かれていない古い設定（0）は「色を取る写真の位置」で、符号が逆</summary>
+    public int Version { get; set; }
+    private const int CurrentVersion = 1;
+
     public List<FileEntry> Files { get; set; } = new();
     public PresetData Current { get; set; } = new() { Name = "(現在)" };
     public bool UseCrop { get; set; }
@@ -52,6 +57,16 @@ public sealed class AppSettings
     public bool AutoFileName { get; set; } = true;
     /// <summary>出力形式（既定は ビューア用バイナリ .pcb）</summary>
     public OutputFormat Format { get; set; } = OutputFormat.Pcb;
+    /// <summary>地図の背景に航空写真を敷く</summary>
+    public bool ShowMapPhoto { get; set; } = true;
+    /// <summary>メタ情報のテキストも書き出す</summary>
+    public bool WriteMetadata { get; set; } = true;
+    /// <summary>表示確認の「高さ」の色分けを、ファイルの高低差に合わせる。false なら下の範囲（標高 m）に固定</summary>
+    public bool PreviewHeightAuto { get; set; } = true;
+    public float PreviewHeightMin { get; set; }
+    public float PreviewHeightMax { get; set; }
+    /// <summary>固定の範囲から外れた点を表示しない</summary>
+    public bool PreviewHideOutside { get; set; }
     public List<PresetData> Presets { get; set; } = new();
     public double WindowWidth { get; set; } = 1400;
     public double WindowHeight { get; set; } = 900;
@@ -72,6 +87,9 @@ public sealed class AppSettings
             {
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json);
                 if (s == null) return CreateDefault();
+                if (s.Version < 1)
+                    foreach (var p in s.Presets.Append(s.Current)) p.PhotoOffset = Negate(p.PhotoOffset);
+                s.Version = CurrentVersion;
                 // ビューアが移動したので、旧フォルダを出力先にしていたら新しいフォルダへ
                 if (string.Equals(s.OutputDirectory?.TrimEnd('\\'), OldViewerData, StringComparison.OrdinalIgnoreCase)
                     && !Directory.Exists(OldViewerData) && Directory.Exists(ViewerData))
@@ -85,6 +103,15 @@ public sealed class AppSettings
             try { File.Copy(FilePath, FilePath + ".bad", overwrite: true); } catch (IOException) { }
         }
         return CreateDefault();
+    }
+
+    /// <summary>「東,北」の符号を逆にする。読めなければそのまま返す</summary>
+    private static string Negate(string s)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var p = s?.Split(',') ?? [];
+        return p.Length == 2 && double.TryParse(p[0], NumberStyles.Float, inv, out double e) && double.TryParse(p[1], NumberStyles.Float, inv, out double n)
+            ? string.Create(inv, $"{0 - e},{0 - n}") : s ?? "0,0";
     }
 
     public void Save()
@@ -101,6 +128,7 @@ public sealed class AppSettings
     {
         return new AppSettings
         {
+            Version = CurrentVersion,
             OutputDirectory = Directory.Exists(ViewerData) ? ViewerData : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             Presets =
             {

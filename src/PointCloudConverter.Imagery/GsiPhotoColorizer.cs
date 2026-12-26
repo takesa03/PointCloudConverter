@@ -34,7 +34,7 @@ public sealed class GsiPhotoColorizer : IPointColorizer
     /// <summary>写真のない場所の点の色</summary>
     public (byte R, byte G, byte B) MissingColor { get; init; } = (160, 160, 160);
     public PhotoOffsetMode OffsetMode { get; init; } = PhotoOffsetMode.None;
-    /// <summary>Manual のときのずらし量（東・北、m）。点 (x, y) の色を写真の (x + Dx, y + Dy) から取る</summary>
+    /// <summary>Manual のときに色を動かす量（東・北が正、m）。点 (x, y) の色を写真の (x - Dx, y - Dy) から取る</summary>
     public (double Dx, double Dy) ManualOffset { get; init; }
     /// <summary>Auto の推定結果を地域ごとに書き出す CSV（確認用、null なら書かない）</summary>
     public string? AlignmentCsvPath { get; init; }
@@ -56,7 +56,7 @@ public sealed class GsiPhotoColorizer : IPointColorizer
         OffsetMode switch
         {
             PhotoOffsetMode.Auto => "自動",
-            PhotoOffsetMode.Manual => string.Create(Inv, $"東 {ManualOffset.Dx:+0.0#;-0.0#} m 北 {ManualOffset.Dy:+0.0#;-0.0#} m"),
+            PhotoOffsetMode.Manual => string.Create(Inv, $"色を東へ {ManualOffset.Dx:+0.0#;-0.0#} m 北へ {ManualOffset.Dy:+0.0#;-0.0#} m 移動"),
             _ => "なし",
         } + $"）。{GsiTileStore.Credit}";
 
@@ -110,7 +110,7 @@ public sealed class GsiPhotoColorizer : IPointColorizer
         if (OffsetMode == PhotoOffsetMode.Manual)
         {
             var m = ManualOffset;
-            offsetAt = (_, _) => m;
+            offsetAt = (_, _) => (-m.Dx, -m.Dy); // 色を動かす量 → 写真の色を取る位置
         }
         else if (OffsetMode == PhotoOffsetMode.Auto)
         {

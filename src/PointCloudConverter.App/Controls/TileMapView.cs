@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using PointCloudConverter.App.ViewModels;
 using PointCloudConverter.Core;
+using PointCloudConverter.Core.Geo;
 
 namespace PointCloudConverter.App.Controls;
 
@@ -24,6 +25,20 @@ public sealed class TileMapView : FrameworkElement
     public static readonly DependencyProperty CropRectProperty = DependencyProperty.Register(
         nameof(CropRect), typeof(Rect2d?), typeof(TileMapView),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault | FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty ShowPhotoProperty = DependencyProperty.Register(
+        nameof(ShowPhoto), typeof(bool), typeof(TileMapView),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender,
+            (d, e) => { if (e.NewValue is false) ((TileMapView)d)._photo.Stop(); }));
+
+    public static readonly DependencyProperty ZoneProperty = DependencyProperty.Register(
+        nameof(Zone), typeof(int), typeof(TileMapView),
+        new FrameworkPropertyMetadata(0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    /// <summary>背景に航空写真を敷く</summary>
+    public bool ShowPhoto { get => (bool)GetValue(ShowPhotoProperty); set => SetValue(ShowPhotoProperty, value); }
+    /// <summary>平面直角座標の系番号。0 なら分からない（写真を出せない）</summary>
+    public int Zone { get => (int)GetValue(ZoneProperty); set => SetValue(ZoneProperty, value); }
 
     public IEnumerable? Tiles { get => (IEnumerable?)GetValue(TilesProperty); set => SetValue(TilesProperty, value); }
     public Rect2d? CropRect { get => (Rect2d?)GetValue(CropRectProperty); set => SetValue(CropRectProperty, value); }
@@ -46,12 +61,21 @@ public sealed class TileMapView : FrameworkElement
     private static readonly Pen CropPen = Freeze(new Pen(Brushes.Orange, 2) { DashStyle = DashStyles.Dash });
     private static readonly Brush CropFill = Freeze(new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xA5, 0x00)));
     private static readonly Pen GridPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF)), 1));
+    // 写真の上では、目印が見えるように塗りを薄くし、枠で選択を示す
+    private static readonly Brush PhotoSelectedFill = Freeze(new SolidColorBrush(Color.FromArgb(0x38, 0x2F, 0x7F, 0xD8)));
+    private static readonly Brush PhotoUnselectedFill = Freeze(new SolidColorBrush(Color.FromArgb(0x60, 0x10, 0x14, 0x18)));
+    private static readonly Pen PhotoSelectedPen = Freeze(new Pen(new SolidColorBrush(Color.FromRgb(0x60, 0xC0, 0xFF)), 1.5));
+    private static readonly Pen PhotoUnselectedPen = Freeze(new Pen(new SolidColorBrush(Color.FromArgb(0xA0, 0xA0, 0xB0, 0xC0)), 1));
+    private static readonly Brush LabelBack = Freeze(new SolidColorBrush(Color.FromArgb(0xA0, 0x10, 0x14, 0x18)));
     private static readonly Typeface Font = new("Segoe UI");
 
     private static T Freeze<T>(T f) where T : Freezable { f.Freeze(); return f; }
 
+    private readonly MapPhotoLayer _photo;
+
     public TileMapView()
     {
+        _photo = new MapPhotoLayer(InvalidateVisual);
         Focusable = true;
         ClipToBounds = true;
         SizeChanged += (_, _) => { if (_scale == 0) FitAll(); else InvalidateVisual(); };
@@ -76,6 +100,8 @@ public sealed class TileMapView : FrameworkElement
         if (e.NewItems != null) foreach (var i in e.NewItems.OfType<INotifyPropertyChanged>()) i.PropertyChanged += OnItemChanged;
         if (e.Action == NotifyCollectionChangedAction.Reset && sender is IEnumerable all)
             foreach (var i in all.OfType<INotifyPropertyChanged>()) { i.PropertyChanged -= OnItemChanged; i.PropertyChanged += OnItemChanged; }
+        // ファイルを追加したとき・空になったときは、前に地図を動かしていても全体表示に戻す
+        if (e.Action == NotifyCollectionChangedAction.Add || !Items.Any()) FitAll();
         InvalidateVisual();
     }
 
@@ -119,19 +145,28 @@ public sealed class TileMapView : FrameworkElement
             return;
         }
 
-        DrawGrid(dc, dpi);
+        bool photo = ShowPhoto && PlaneRectangular.IsValidZone(Zone);
+        if (photo)
+        {
+            var toScreen = new Matrix(_scale, 0, 0, -_scale, ActualWidth / 2 - _center.X * _scale, ActualHeight / 2 + _center.Y * _scale);
+            _photo.Draw(dc, Zone, new Rect(ToWorld(new Point(0, 0)), ToWorld(new Point(ActualWidth, ActualHeight))), toScreen, _scale * dpi);
+        }
+        else DrawGrid(dc, dpi);
 
         foreach (var t in Items)
         {
             if (t.Header == null) continue;
             var b = t.Header.Bounds;
             var r = ScreenRect(b.Min.X, b.Min.Y, b.Max.X, b.Max.Y);
-            dc.DrawRectangle(t.Error != null ? ErrorFill : t.IsSelected ? SelectedFill : UnselectedFill, TilePen, r);
+            dc.DrawRectangle(t.Error != null ? ErrorFill : !t.IsSelected ? (photo ? PhotoUnselectedFill : UnselectedFill)
+                : photo ? PhotoSelectedFill : SelectedFill, !photo ? TilePen : t.IsSelected ? PhotoSelectedPen : PhotoUnselectedPen, r);
             if (r.Width > 60 && r.Height > 24)
             {
                 var name = System.IO.Path.GetFileNameWithoutExtension(t.Name);
                 var ft = MakeText(name, t.IsSelected ? Brushes.White : Brushes.LightGray, Math.Clamp(r.Width / 8, 10, 14), dpi);
-                dc.DrawText(ft, new Point(r.X + (r.Width - ft.Width) / 2, r.Y + (r.Height - ft.Height) / 2));
+                var at = new Point(r.X + (r.Width - ft.Width) / 2, r.Y + (r.Height - ft.Height) / 2);
+                if (photo) dc.DrawRoundedRectangle(LabelBack, null, new Rect(at.X - 3, at.Y, ft.Width + 6, ft.Height), 2, 2);
+                dc.DrawText(ft, at);
             }
         }
 
@@ -140,14 +175,26 @@ public sealed class TileMapView : FrameworkElement
         {
             var r = ScreenRect(c.MinX, c.MinY, c.MaxX, c.MaxY);
             dc.DrawRectangle(CropFill, CropPen, r);
-            DrawText(dc, string.Create(CultureInfo.InvariantCulture, $"{c.MaxX - c.MinX:0} × {c.MaxY - c.MinY:0} m"),
-                new Point(r.X + 4, r.Y + 2), Brushes.Orange, 12, dpi);
+            var size = MakeText(string.Create(CultureInfo.InvariantCulture, $"{c.MaxX - c.MinX:0} × {c.MaxY - c.MinY:0} m"), Brushes.Orange, 12, dpi);
+            if (photo) dc.DrawRectangle(LabelBack, null, new Rect(r.X + 1, r.Y + 1, size.Width + 6, size.Height + 2));
+            dc.DrawText(size, new Point(r.X + 4, r.Y + 2));
         }
 
         DrawScaleBar(dc, dpi);
         var w = ToWorld(_mouse);
+        if (photo) dc.DrawRectangle(LabelBack, null, new Rect(2, ActualHeight - 24, 170, 22));
         DrawText(dc, string.Create(CultureInfo.InvariantCulture, $"X {w.X:0.0}  Y {w.Y:0.0}"),
-            new Point(8, ActualHeight - 22), Brushes.Silver, 12, dpi);
+            new Point(8, ActualHeight - 22), photo ? Brushes.White : Brushes.Silver, 12, dpi);
+
+        string note = photo ? "国土地理院 全国最新写真（シームレス）"
+            : ShowPhoto && Items.Any(t => t.Header != null) ? "航空写真を出すには、「色」の右の「系」を選んでください" : "";
+        if (photo && _photo.Status.Length > 0) note = _photo.Status + "　" + note;
+        if (note.Length > 0)
+        {
+            var ft = MakeText(note, Brushes.White, 11, dpi);
+            dc.DrawRectangle(LabelBack, null, new Rect(ActualWidth - ft.Width - 12, 0, ft.Width + 12, ft.Height + 4));
+            dc.DrawText(ft, new Point(ActualWidth - ft.Width - 6, 2));
+        }
     }
 
     private void DrawGrid(DrawingContext dc, double dpi)
@@ -172,6 +219,7 @@ public sealed class TileMapView : FrameworkElement
         double meters = NiceStep(150 / _scale);
         double px = meters * _scale;
         var p0 = new Point(ActualWidth - px - 16, ActualHeight - 16);
+        if (ShowPhoto) dc.DrawRectangle(LabelBack, null, new Rect(p0.X - 6, p0.Y - 22, px + 12, 30));
         var pen = new Pen(Brushes.Silver, 2);
         dc.DrawLine(pen, p0, new Point(p0.X + px, p0.Y));
         dc.DrawLine(pen, new Point(p0.X, p0.Y - 4), new Point(p0.X, p0.Y + 1));

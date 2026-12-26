@@ -59,6 +59,8 @@ public sealed class MainViewModel : ObservableObject
         _autoFileName = settings.AutoFileName;
         _outputFileName = settings.OutputFileName;
         _format = settings.Format;
+        _writeMetadata = settings.WriteMetadata;
+        _showMapPhoto = settings.ShowMapPhoto;
         foreach (var f in settings.Files.Where(f => File.Exists(f.Path)))
             AddFile(f.Path, f.Selected);
         UpdateAutoFileName();
@@ -99,10 +101,12 @@ public sealed class MainViewModel : ObservableObject
     private void AddFolderFiles(string dir)
     {
         var files = LasFiles.FindInFolder(dir);
-        foreach (var f in files) AddFile(f, true);
+        int added = files.Count(f => AddFile(f, true));
+        int known = files.Count - added;
         AppendLog(files.Count == 0
             ? $"{dir} とそのサブフォルダに LAS ファイルがありません"
-            : $"{dir} から {files.Count} ファイル（サブフォルダを含む）を追加しました");
+            : $"{dir} から {added} ファイル（サブフォルダを含む）を追加しました" +
+              (known > 0 ? $"。追加済みの {known} ファイルは選択し直しました" : ""));
     }
 
     private void AddFiles()
@@ -123,13 +127,19 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    private void AddFile(string path, bool selected)
+    /// <summary>一覧に追加する。既にあれば選択状態だけを合わせて false を返す</summary>
+    private bool AddFile(string path, bool selected)
     {
         path = Path.GetFullPath(path);
-        if (Files.Any(f => string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase))) return;
+        if (Files.FirstOrDefault(f => string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase)) is { } known)
+        {
+            known.IsSelected = selected;
+            return false;
+        }
         var item = new LasFileItem(path) { IsSelected = selected };
         Files.Add(item);
         _ = item.LoadAsync();
+        return true;
     }
 
     private void RemoveFiles(System.Collections.IList? items)
@@ -151,6 +161,7 @@ public sealed class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(SelectionSummary));
         OnPropertyChanged(nameof(AutoShiftText));
         OnPropertyChanged(nameof(PhotoHintText));
+        OnPropertyChanged(nameof(MapZone));
         UpdateAutoFileName();
         CommandManagerInvalidate(); // ヘッダー読み込み完了などは入力イベントを伴わないので明示的に再評価する
     }
@@ -238,20 +249,33 @@ public sealed class MainViewModel : ObservableObject
     public ColorSource ColorSource
     {
         get => _colorSource;
-        set { if (Set(ref _colorSource, value)) { OnPropertyChanged(nameof(IsPhotoColor)); OnPropertyChanged(nameof(IsManualPhotoOffset)); OnPropertyChanged(nameof(PhotoHintText)); UpdateAutoFileName(); } }
+        set { if (Set(ref _colorSource, value)) { OnPropertyChanged(nameof(IsPhotoColor)); OnPropertyChanged(nameof(UsesZone)); OnPropertyChanged(nameof(IsManualPhotoOffset)); OnPropertyChanged(nameof(PhotoHintText)); UpdateAutoFileName(); } }
     }
     public bool IsPhotoColor => ColorSource == ColorSource.Photo;
     public int Zone
     {
         get => _zone;
-        set { if (Set(ref _zone, value)) OnPropertyChanged(nameof(PhotoHintText)); }
+        set { if (Set(ref _zone, value)) { OnPropertyChanged(nameof(PhotoHintText)); OnPropertyChanged(nameof(MapZone)); } }
     }
+
+    private bool _showMapPhoto = true;
+    /// <summary>地図の背景に航空写真を敷く</summary>
+    public bool ShowMapPhoto
+    {
+        get => _showMapPhoto;
+        set { if (Set(ref _showMapPhoto, value)) OnPropertyChanged(nameof(UsesZone)); }
+    }
+    /// <summary>系番号を使う機能（写真の色付け、地図の背景）が有効か</summary>
+    public bool UsesZone => IsPhotoColor || ShowMapPhoto;
+    /// <summary>地図に使う系番号。選択を外しても変わらないよう、一覧の全ファイルから決める。0 = 分からない</summary>
+    public int MapZone => Zone > 0 ? Zone
+        : Files.Select(f => PlaneRectangular.GuessZoneFromFileName(f.Path)).FirstOrDefault(z => z != null) ?? 0;
 
     // ---- 航空写真の位置の補正
     public IReadOnlyList<Option<PhotoOffsetMode>> PhotoOffsetOptions { get; } = new[]
     {
         new Option<PhotoOffsetMode>(PhotoOffsetMode.None, "補正しない"),
-        new Option<PhotoOffsetMode>(PhotoOffsetMode.Manual, "ずらす量を指定"),
+        new Option<PhotoOffsetMode>(PhotoOffsetMode.Manual, "色をずらす量を指定"),
         new Option<PhotoOffsetMode>(PhotoOffsetMode.Auto, "自動で推定（試験的）"),
     };
     private PhotoOffsetMode _photoOffsetMode = PhotoOffsetMode.None;
@@ -262,7 +286,7 @@ public sealed class MainViewModel : ObservableObject
         set { if (Set(ref _photoOffsetMode, value)) OnPropertyChanged(nameof(IsManualPhotoOffset)); }
     }
     public bool IsManualPhotoOffset => IsPhotoColor && PhotoOffsetMode == PhotoOffsetMode.Manual;
-    /// <summary>「東,北」（m）。点の色を写真の (x + 東, y + 北) から取る</summary>
+    /// <summary>「東,北」（m）。色を動かす量で、東・北が正</summary>
     public string PhotoOffsetText
     {
         get => _photoOffsetText;
@@ -392,17 +416,62 @@ public sealed class MainViewModel : ObservableObject
                                     Math.Max(CropMinX, CropMaxX), Math.Max(CropMinY, CropMaxY)) : null;
         set
         {
-            if (value is { } r)
-            {
-                _cropMinX = r.MinX; _cropMinY = r.MinY; _cropMaxX = r.MaxX; _cropMaxY = r.MaxY;
-                OnPropertyChanged(nameof(CropMinX)); OnPropertyChanged(nameof(CropMinY));
-                OnPropertyChanged(nameof(CropMaxX)); OnPropertyChanged(nameof(CropMaxY));
-                _useCrop = true;
-                OnPropertyChanged(nameof(UseCrop));
-            }
-            else _useCrop = false;
-            CropChanged();
+            SetCrop(value);
+            // 地図で囲んだ範囲のファイルが選ばれていないと変換できない・欠けるので、選択に加える
+            if (value is { } c) SelectFilesIn(FilesIn(c, 0).Where(f => !f.IsSelected).ToList());
         }
+    }
+
+    /// <summary>範囲と縦横とも margin（m）より多く重なるファイル</summary>
+    private IEnumerable<LasFileItem> FilesIn(Rect2d c, double margin) => Files.Where(f => f.IsReady && f.Header!.Bounds is var b &&
+        Math.Min(b.Max.X, c.MaxX) - Math.Max(b.Min.X, c.MinX) > margin &&
+        Math.Min(b.Max.Y, c.MaxY) - Math.Max(b.Min.Y, c.MinY) > margin);
+
+    private void SelectFilesIn(IReadOnlyList<LasFileItem> files)
+    {
+        if (files.Count == 0) return;
+        foreach (var f in files) f.IsSelected = true;
+        AppendLog($"切り抜き範囲にかかる {files.Count} ファイルを選択しました: {NamesOf(files)}");
+    }
+
+    private static string NamesOf(IReadOnlyList<LasFileItem> files) =>
+        string.Join("、", files.Take(5).Select(f => f.Name)) + (files.Count > 5 ? $" ほか {files.Count - 5} 件" : "");
+
+    /// <summary>切り抜き範囲に選択中のファイルがあるか確かめる。なければ知らせて、変換をやめるなら false</summary>
+    private bool CheckCrop()
+    {
+        if (CropRect is not { } c) return true;
+        var inside = FilesIn(c, 0).ToList();
+        if (inside.Any(f => f.IsSelected))
+        {
+            // 「選択タイルの範囲にする」は 1 m 単位に広げるので、隣と 1 m までの重なりは数えない
+            var rest = FilesIn(c, 1).Where(f => !f.IsSelected).ToList();
+            if (rest.Count > 0) AppendLog($"注意: 切り抜き範囲にかかる {rest.Count} ファイルは選択されていないため、その部分は出力されません: {NamesOf(rest)}");
+            return true;
+        }
+        if (inside.Count == 0)
+        {
+            DarkMessageBox.Show("切り抜き範囲に、一覧のファイルのデータがありません。\n地図で範囲を指定し直すか、「解除」を押してください。", "切り抜き範囲の確認",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        if (DarkMessageBox.Show($"切り抜き範囲にかかるファイルが選択されていません。\n{NamesOf(inside)}\n\n選択に加えて変換しますか？", "切り抜き範囲の確認",
+                MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return false;
+        SelectFilesIn(inside);
+        return true;
+    }
+
+    private void SetCrop(Rect2d? value)
+    {
+        if (value is { } r)
+        {
+            _cropMinX = r.MinX; _cropMinY = r.MinY; _cropMaxX = r.MaxX; _cropMaxY = r.MaxY;
+            OnPropertyChanged(nameof(CropMinX)); OnPropertyChanged(nameof(CropMinY));
+            OnPropertyChanged(nameof(CropMaxX)); OnPropertyChanged(nameof(CropMaxY));
+            _useCrop = true;
+        }
+        else _useCrop = false;
+        CropChanged();
     }
 
     private void CropChanged()
@@ -416,7 +485,7 @@ public sealed class MainViewModel : ObservableObject
     {
         var b = Bounds3d.Empty;
         foreach (var f in SelectedFiles) if (f.Header != null) b.Encapsulate(f.Header.Bounds);
-        if (!b.IsEmpty) CropRect = new Rect2d(Math.Floor(b.Min.X), Math.Floor(b.Min.Y), Math.Ceiling(b.Max.X), Math.Ceiling(b.Max.Y));
+        if (!b.IsEmpty) SetCrop(new Rect2d(Math.Floor(b.Min.X), Math.Floor(b.Min.Y), Math.Ceiling(b.Max.X), Math.Ceiling(b.Max.Y)));
     }
 
     // ================================================================ 出力
@@ -439,6 +508,10 @@ public sealed class MainViewModel : ObservableObject
         get => _format;
         set { if (Set(ref _format, value)) UpdateAutoFileName(); }
     }
+
+    private bool _writeMetadata = true;
+    /// <summary>入力・設定・結果をまとめたテキストも書き出す</summary>
+    public bool WriteMetadata { get => _writeMetadata; set => Set(ref _writeMetadata, value); }
 
     private static string ExtensionOf(OutputFormat f) => f == OutputFormat.Txt ? ".txt" : ".pcb";
     public RelayCommand BrowseOutputCommand { get; }
@@ -466,6 +539,17 @@ public sealed class MainViewModel : ObservableObject
         var path = OutputPath;
         if (File.Exists(path)) Process.Start("explorer.exe", $"/select,\"{path}\"");
         else if (Directory.Exists(OutputDirectory)) Process.Start("explorer.exe", $"\"{OutputDirectory}\"");
+    }
+
+    /// <summary>今の出力名の .pcb（なければ null）</summary>
+    public string? ExistingPcb
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(OutputDirectory) || string.IsNullOrWhiteSpace(OutputFileName)) return null;
+            var path = Path.ChangeExtension(OutputPath, ".pcb");
+            return File.Exists(path) ? path : null;
+        }
     }
 
     private string OutputPath
@@ -502,11 +586,31 @@ public sealed class MainViewModel : ObservableObject
     public RelayCommand RunCommand { get; }
     public RelayCommand CancelCommand { get; }
 
-    private static void CommandManagerInvalidate() => System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+    private void CommandManagerInvalidate()
+    {
+        System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+        OnPropertyChanged(nameof(RunBlockedText));
+    }
 
-    private bool CanRun() =>
-        !IsRunning && SelectedFiles.Any() && SelectedFiles.All(f => f.IsReady) &&
-        !string.IsNullOrWhiteSpace(OutputDirectory) && !string.IsNullOrWhiteSpace(OutputFileName);
+    private bool CanRun() => !IsRunning && RunBlockedText.Length == 0;
+
+    /// <summary>「変換開始」を押せない理由。押せるとき・実行中は空</summary>
+    public string RunBlockedText
+    {
+        get
+        {
+            if (IsRunning) return "";
+            if (Files.Count == 0) return "入力ファイルを追加してください";
+            if (!SelectedFiles.Any()) return "使うファイルが選ばれていません";
+            int bad = SelectedFiles.Count(f => f.Error != null);
+            if (bad > 0) return $"読めないファイルが {bad} 件選ばれています";
+            int loading = SelectedFiles.Count(f => !f.IsReady);
+            if (loading > 0) return $"ファイルの情報を読み込み中（残り {loading} 件）";
+            if (string.IsNullOrWhiteSpace(OutputDirectory)) return "出力先フォルダを指定してください";
+            if (string.IsNullOrWhiteSpace(OutputFileName)) return "出力ファイル名を入れてください";
+            return "";
+        }
+    }
 
     private void AppendLog(string line)
     {
@@ -516,10 +620,11 @@ public sealed class MainViewModel : ObservableObject
 
     private async Task RunAsync()
     {
+        if (!CheckCrop()) return;
         string output = OutputPath;
         var existing = new ConvertOptions { OutputPath = output, Format = Format }.OutputFiles.Where(File.Exists).ToList();
         if (existing.Count > 0 &&
-            MessageBox.Show($"{string.Join("\n", existing)}\nは既にあります。上書きしますか？", "上書きの確認",
+            DarkMessageBox.Show($"{string.Join("\n", existing)}\nは既にあります。上書きしますか？", "上書きの確認",
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
             return;
 
@@ -528,6 +633,7 @@ public sealed class MainViewModel : ObservableObject
             InputFiles = SelectedFiles.Select(f => f.Path).ToList(),
             OutputPath = output,
             Format = Format,
+            WriteMetadata = WriteMetadata,
             SpatialDistance = SpatialDistance,
             SubsampleOrder = Order,
             Precision = Precision,
@@ -540,7 +646,7 @@ public sealed class MainViewModel : ObservableObject
         {
             if (EffectiveZone is not int zone)
             {
-                MessageBox.Show("平面直角座標の系番号をファイル名から推定できません。「系」を選んでください。", "航空写真の色付け",
+                DarkMessageBox.Show("平面直角座標の系番号をファイル名から推定できません。「系」を選んでください。", "航空写真の色付け",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -573,7 +679,7 @@ public sealed class MainViewModel : ObservableObject
                 $"完了: 入力 {r.InputPoints:N0} 点{(r.CroppedOut > 0 ? $"（切り抜きで除外 {r.CroppedOut:N0}）" : "")} → 出力 {r.OutputPoints:N0} 点（{100.0 * r.OutputPoints / Math.Max(1, r.InputPoints - r.CroppedOut):0.0}%）"));
             AppendLog($"　範囲 {r.OutputBounds}");
             AppendLog(string.Create(Inv,
-                $"　時間 読み込み {r.ReadTime.TotalSeconds:0.0}s / 間引き {r.SubsampleTime.TotalSeconds:0.0}s / 書き出し {r.WriteTime.TotalSeconds:0.0}s"));
+                $"　時間 読み込み・間引き {r.ReadTime.TotalSeconds:0.0}s / 書き出し {r.WriteTime.TotalSeconds:0.0}s"));
             Stage = "完了";
         }
         catch (OperationCanceledException)
@@ -586,7 +692,7 @@ public sealed class MainViewModel : ObservableObject
         {
             AppendLog("エラー: " + ex.Message);
             Stage = "エラー";
-            MessageBox.Show(ex.Message, "変換できませんでした", MessageBoxButton.OK, MessageBoxImage.Error);
+            DarkMessageBox.Show(ex.Message, "変換できませんでした", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -613,6 +719,8 @@ public sealed class MainViewModel : ObservableObject
         _settings.OutputFileName = OutputFileName;
         _settings.AutoFileName = AutoFileName;
         _settings.Format = Format;
+        _settings.WriteMetadata = WriteMetadata;
+        _settings.ShowMapPhoto = ShowMapPhoto;
         _settings.Presets = Presets.ToList();
         _settings.WindowWidth = width;
         _settings.WindowHeight = height;

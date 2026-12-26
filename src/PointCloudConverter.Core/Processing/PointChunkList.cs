@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace PointCloudConverter.Core.Processing;
 
 /// <summary>
@@ -7,6 +9,7 @@ namespace PointCloudConverter.Core.Processing;
 public sealed class PointChunkList
 {
     private const int ChunkSize = 8192;
+    private static readonly ConcurrentBag<CloudPoint[]> Pool = new();
     private readonly List<CloudPoint[]> _chunks = new();
     private CloudPoint[]? _current;
     private int _used = ChunkSize;
@@ -17,13 +20,25 @@ public sealed class PointChunkList
     {
         if (_used == ChunkSize)
         {
-            _current = new CloudPoint[ChunkSize];
+            _current = Pool.TryTake(out var c) ? c : new CloudPoint[ChunkSize];
             _chunks.Add(_current);
             _used = 0;
         }
         _current![_used++] = p;
         Count++;
     }
+
+    /// <summary>チャンクを次の読み込みで使えるように返す。以後このリストは空になる</summary>
+    public void Release()
+    {
+        foreach (var c in _chunks) Pool.Add(c);
+        _chunks.Clear();
+        _current = null;
+        _used = ChunkSize;
+        Count = 0;
+    }
+
+    public static void ClearPool() => Pool.Clear();
 
     /// <summary>dest に全点をコピーし、書き込んだ件数を返す</summary>
     public int CopyTo(Span<CloudPoint> dest)
