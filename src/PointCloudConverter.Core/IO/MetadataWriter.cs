@@ -27,6 +27,11 @@ public static class MetadataWriter
         foreach (var file in o.OutputFiles)
             Line($"ファイル     : {Path.GetFullPath(file)}（{new FileInfo(file).Length:N0} バイト）");
         Line($"点数         : {r.OutputPoints:N0}");
+        if (r.WallPoints > 0)
+        {
+            Line($"壁のファイル : {Path.GetFullPath(o.WallFile)}（{new FileInfo(o.WallFile).Length:N0} バイト）");
+            Line($"壁の点数     : {r.WallPoints:N0}（計算で補った点。実測ではない）");
+        }
         if (!r.OutputBounds.IsEmpty)
         {
             var b = r.OutputBounds;
@@ -63,11 +68,14 @@ public static class MetadataWriter
         if (o.Crop is { } c) Line($"切り抜き     : X {c.MinX} ～ {c.MaxX}、Y {c.MinY} ～ {c.MaxY}（元の座標）");
         else Line($"切り抜き     : なし");
 
+        Line($"壁の補完     : {(o.CompleteWalls ? "する" : "しない")}");
+
         s.AppendLine().AppendLine("[処理]");
         Line($"入力点数     : {r.InputPoints:N0}");
         if (r.CroppedOut > 0) Line($"切り抜き除外 : {r.CroppedOut:N0}");
         Line($"読み込み・間引き : {r.ReadTime.TotalSeconds:0.0} 秒");
         if (o.Colorizer != null) Line($"色付け       : {r.ColorizeTime.TotalSeconds:0.0} 秒");
+        if (o.CompleteWalls) Line($"壁の補完     : {r.WallTime.TotalSeconds:0.0} 秒（屋根 約 {r.WallRoofs:N0} か所、下が開いているため除外 {r.WallOpenRoofs:N0} か所）");
         Line($"書き出し     : {r.WriteTime.TotalSeconds:0.0} 秒");
 
         s.AppendLine();

@@ -45,6 +45,10 @@ public sealed class ConvertOptions
     public bool WriteMetadata { get; set; }
     /// <summary>メタ情報のファイル（中身はテキスト）。ビューアは .txt をすべて点群とみなすので、.info にする</summary>
     public string MetadataFile => Path.ChangeExtension(OutputPath, ".info");
+    /// <summary>航空レーザーで抜けた建物の壁を点で補い、WallFile に書き出す（元の点群のファイルは変わらない）</summary>
+    public bool CompleteWalls { get; set; }
+    /// <summary>補った壁の点のファイル。中身は .pcb と同じ形式。ビューアは同名の点群と一緒に読み、別々に表示を切り替える</summary>
+    public string WallFile => Path.ChangeExtension(OutputPath, PcbWriter.WallExtension);
     /// <summary>間引きの最小距離（m）。0 なら間引かない</summary>
     public double SpatialDistance { get; set; } = 0.3;
     /// <summary>間引きで点を調べる順番（既定は CloudCompare と同じ入力順）</summary>
@@ -77,6 +81,12 @@ public sealed class ConvertResult
     public TimeSpan ReadTime { get; init; }
     public TimeSpan ColorizeTime { get; init; }
     public TimeSpan WriteTime { get; init; }
+    /// <summary>補った壁の点の数</summary>
+    public long WallPoints { get; init; }
+    /// <summary>壁を補う対象にした屋根の数（おおよそ）と、下が開いているとみて除いた屋根の数</summary>
+    public int WallRoofs { get; init; }
+    public int WallOpenRoofs { get; init; }
+    public TimeSpan WallTime { get; init; }
     public List<string> Warnings { get; init; } = new();
 }
 
@@ -183,6 +193,20 @@ public sealed class ConvertJob
             foreach (ref readonly var p in r.Points.AsSpan()) outBounds.Encapsulate(p.X, p.Y, p.Z);
         }
 
+        // 5c. 壁の補完（色も近くの点から取るので、色付けのあとに行う）
+        WallCompleter.Result? walls = null;
+        var wallTime = TimeSpan.Zero;
+        if (_o.CompleteWalls)
+        {
+            sw.Restart();
+            walls = WallCompleter.Run(results.Where(r => r != null && r.Count > 0).Select(r => r!.Points).ToList(),
+                _o.MaxParallelism, f => Report("壁の補完", f), cancel);
+            wallTime = sw.Elapsed;
+            Report("壁の補完", 1, $"壁の点 {walls.Points:N0} 点（屋根 約 {walls.Roofs:N0} か所。下が開いている {walls.OpenRoofs:N0} か所は除外）");
+            if (walls.SparseTiles > 0)
+                warnings.Add($"点が少なすぎるため、{walls.Tiles:N0} 区画のうち {walls.SparseTiles:N0} 区画では壁を補えませんでした");
+        }
+
         // 6. 書き出し
         sw.Restart();
         long written = results.Sum(r => (long)(r?.Count ?? 0));
@@ -201,6 +225,18 @@ public sealed class ConvertJob
                 Report("書き出し (txt)", 1, $"{Path.GetFileName(file)}: {written:N0} 点");
             }
         }
+        if (walls is { Points: > 0 })
+        {
+            PcbWriter.Write(_o.WallFile, walls.Buckets, _o.Precision, _o.PcbCellSize, _o.MaxParallelism,
+                (d, t) => Report("書き出し (wall)", (double)d / Math.Max(1, t)), cancel);
+            Report("書き出し (wall)", 1, $"{Path.GetFileName(_o.WallFile)}: {walls.Points:N0} 点");
+        }
+        else if (File.Exists(_o.WallFile))
+        {
+            // 前の変換で作った壁を残すと、ビューアが新しい点群に重ねて表示してしまう
+            File.Delete(_o.WallFile);
+            Report("書き出し", 1, $"前の変換の {Path.GetFileName(_o.WallFile)} を削除しました");
+        }
         var writeTime = sw.Elapsed;
 
         var result = new ConvertResult
@@ -213,6 +249,10 @@ public sealed class ConvertJob
             ReadTime = readTime,
             ColorizeTime = colorizeTime,
             WriteTime = writeTime,
+            WallPoints = walls?.Points ?? 0,
+            WallRoofs = walls?.Roofs ?? 0,
+            WallOpenRoofs = walls?.OpenRoofs ?? 0,
+            WallTime = wallTime,
             Warnings = warnings,
         };
         if (_o.WriteMetadata)

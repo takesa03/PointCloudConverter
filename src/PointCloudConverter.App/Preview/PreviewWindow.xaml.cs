@@ -20,7 +20,7 @@ public partial class PreviewWindow : Window
     private const long MovingPoints = 3_000_000;
 
     private readonly PointRenderer _renderer = new();
-    private PreviewCloud? _cloud;
+    private PreviewCloud? _cloud, _walls; // 元の点群と、補った壁の点（なければ null）
     private OrbitCamera _camera, _drawnCamera;
     private WriteableBitmap? _bitmap;
     private CancellationTokenSource _loadCts = new();
@@ -71,7 +71,7 @@ public partial class PreviewWindow : Window
             _closed = true;
             _loadCts.Cancel();
             _fullCts?.Cancel();
-            _cloud = null;
+            _cloud = _walls = null;
             // 数 GB になることがあるので、すぐに返す
             Dispatcher.BeginInvoke(() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true),
                 DispatcherPriority.ApplicationIdle);
@@ -83,7 +83,7 @@ public partial class PreviewWindow : Window
         _loadCts.Cancel();
         var cts = _loadCts = new CancellationTokenSource();
         _fullCts?.Cancel();
-        _cloud = null; // 前の点群のメモリを先に手放す
+        _cloud = _walls = null; // 前の点群のメモリを先に手放す
         _bitmap = null;
         View.Source = null;
         Legend.Visibility = Visibility.Collapsed;
@@ -93,13 +93,28 @@ public partial class PreviewWindow : Window
         MessageText.Visibility = Visibility.Visible;
         try
         {
-            long need = new FileInfo(path).Length / 3 * 2;
+            string wallPath = PreviewCloud.WallPathOf(path);
+            bool hasWalls = File.Exists(wallPath) && !string.Equals(wallPath, path, StringComparison.OrdinalIgnoreCase);
+            WallBox.IsEnabled = OriginalBox.IsEnabled = MakeWallsButton.IsEnabled = false;
+            long need = (new FileInfo(path).Length + (hasWalls ? new FileInfo(wallPath).Length : 0)) / 3 * 2;
             if (need > GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.8)
                 throw new InvalidOperationException($"表示に約 {need / 1e9:0.0} GB のメモリが必要なため、この PC では開けません");
             var progress = new Progress<double>(p => { if (cts == _loadCts && _cloud == null) MessageText.Text = $"読み込み中… {p * 100:0}%"; });
             var cloud = await Task.Run(() => PreviewCloud.Load(path, progress, cts.Token));
+            // 壁のファイルだけが読めないときは、元の点群だけを表示する
+            PreviewCloud? walls = null;
+            string wallError = "";
+            if (hasWalls)
+                try { walls = await Task.Run(() => PreviewCloud.Load(wallPath, null, cts.Token)); }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { wallError = ex.Message; }
             if (_closed || cts != _loadCts) return;
             _cloud = cloud;
+            _walls = walls;
+            MakeWallsButton.IsEnabled = !_makingWalls;
+            OriginalBox.IsEnabled = WallBox.IsEnabled = walls != null;
+            if (walls == null) OriginalBox.IsChecked = true; // 切り替えられないまま何も見えなくなるのを防ぐ
+            WallBox.ToolTip = walls != null ? $"計算で補った壁の点（{walls.Count:N0} 点）を表示します"
+                : hasWalls ? $"{Path.GetFileName(wallPath)} を読めませんでした: {wallError}" : "このファイルには、補った壁の点（.wall）がありません";
             MessageText.Visibility = Visibility.Collapsed;
             ShowRange();
             Fit(top: false);
@@ -109,6 +124,57 @@ public partial class PreviewWindow : Window
                                        or InvalidOperationException or OutOfMemoryException)
         {
             if (!_closed && cts == _loadCts) MessageText.Text = $"開けませんでした。\n{ex.Message}";
+        }
+    }
+
+    private bool _makingWalls;
+
+    /// <summary>開いている .pcb から壁の点を計算して .wall に保存し、視点を変えずに重ねて表示する</summary>
+    private async void MakeWalls_Click(object sender, RoutedEventArgs e)
+    {
+        if (_cloud is not { } cloud || _makingWalls) return;
+        string wallPath = PreviewCloud.WallPathOf(cloud.Path);
+        if (File.Exists(wallPath) &&
+            DarkMessageBox.Show(this, $"{wallPath}\nは既にあります。作り直して上書きしますか？", "上書きの確認",
+                MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+            return;
+        if (_cloud != cloud) return; // 確認している間に別のファイルが開かれた
+        var cts = _loadCts;
+        _makingWalls = true;
+        MakeWallsButton.IsEnabled = false;
+        MakeWallsButton.Content = "壁を計算中…";
+        try
+        {
+            var progress = new Progress<double>(p => { if (_makingWalls) MakeWallsButton.Content = p < 1 ? $"壁を計算中… {p * 100:0}%" : "保存中…"; });
+            var (r, walls) = await Task.Run(() =>
+            {
+                var r = cloud.WriteWalls(wallPath, ((IProgress<double>)progress).Report, cts.Token);
+                return (r, r.Points > 0 ? PreviewCloud.Load(wallPath, null, cts.Token) : null);
+            });
+            if (_closed || _cloud != cloud) return;
+            if (walls == null)
+            {
+                DarkMessageBox.Show(this, r.SparseTiles == r.Tiles
+                    ? "点が少なすぎるため、壁を作れませんでした（1 m² あたり 2 点以上が必要です）。"
+                    : "補う壁が見つかりませんでした。", "壁を作る", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            _walls = walls;
+            OriginalBox.IsEnabled = WallBox.IsEnabled = true;
+            WallBox.IsChecked = true;
+            WallBox.ToolTip = $"計算で補った壁の点（{walls.Count:N0} 点）を表示します";
+            RequestRender();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!_closed) DarkMessageBox.Show(this, $"壁を作れませんでした。\n{ex.Message}", "壁を作る", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _makingWalls = false;
+            MakeWallsButton.Content = "壁を作る";
+            MakeWallsButton.IsEnabled = _cloud != null;
         }
     }
 
@@ -162,15 +228,19 @@ public partial class PreviewWindow : Window
         float size = (float)SizeSlider.Value * cloud.Spacing;
         (float, float)? heights = ColorBox.SelectedIndex == 1 ? (_heightMin, _heightMax) : null;
         bool hide = HidesOutside;
+        bool original = OriginalBox.IsChecked == true, wall = _walls != null && WallBox.IsChecked == true;
+        var shown = new List<PreviewCloud>();
+        if (original) shown.Add(cloud);
+        if (wall) shown.Add(_walls!);
         var sw = Stopwatch.StartNew();
-        double ratio = await Task.Run(() => _renderer.Render(cloud, cam, w, h, size, heights, hide, maxPoints, cancel));
+        double ratio = await Task.Run(() => _renderer.Render(shown, cam, w, h, size, heights, hide, maxPoints, cancel));
         if (ratio < 0 || _closed || _cloud != cloud) return -1;
         if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
             View.Source = _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
         _bitmap.WritePixels(new Int32Rect(0, 0, w, h), _renderer.Pixels, w * 4, 0);
         _drawnCamera = cam;
         var s = cloud.Max - cloud.Min;
-        StatusText.Text = $"{cloud.Count:N0} 点　{s.X:N0} × {s.Z:N0} m、高低差 {s.Y:N0} m　" +
+        StatusText.Text = $"{shown.Sum(c => (long)c.Count):N0} 点{(!wall ? "" : original ? $"（うち補完 {_walls!.Count:N0} 点）" : "（補完した点のみ）")}　{s.X:N0} × {s.Z:N0} m、高低差 {s.Y:N0} m　" +
                           (ratio < 1 ? $"簡略表示 {ratio * 100:0}%" : hide ? "範囲内の全点を表示" : "全点を表示") + $"（{sw.ElapsedMilliseconds} ms）";
         return ratio;
     }
@@ -330,6 +400,7 @@ public partial class PreviewWindow : Window
 
     private void Size_Changed(object sender, RoutedPropertyChangedEventArgs<double> e) { if (IsInitialized) RequestRender(); }
     private void Surface_SizeChanged(object sender, SizeChangedEventArgs e) => RequestRender();
+    private void Layer_Changed(object sender, RoutedEventArgs e) => RequestRender();
     private void Oblique_Click(object sender, RoutedEventArgs e) => Fit(top: false);
     private void Top_Click(object sender, RoutedEventArgs e) => Fit(top: true);
 

@@ -255,6 +255,9 @@
                     <CheckBox DockPanel.Dock="Right" Content="メタ情報も書く" IsChecked="{Binding WriteMetadata}"
                               VerticalAlignment="Center" Margin="10,0,0,0"
                               ToolTip="入力ファイル・設定・座標のシフト量・点数などを、出力ファイルの隣に「出力名.info」（中身はテキスト）として残します"/>
+                    <CheckBox DockPanel.Dock="Right" Content="建物の壁を補う" IsChecked="{Binding CompleteWalls}"
+                              VerticalAlignment="Center" Margin="10,0,0,0"
+                              ToolTip="航空レーザーで抜ける垂直の壁を推定し、近くの点の色を付けた点で埋めます。補った点は「出力名.wall」に分けて書くので、元の点群は変わりません。ビューアでは別々に表示を切り替えられます"/>
                     <Button DockPanel.Dock="Right" Content="参照…" Command="{Binding BrowseOutputCommand}" Margin="6,0,0,0"/>
                     <TextBox Text="{Binding OutputDirectory, UpdateSourceTrigger=PropertyChanged}"/>
                 </DockPanel>

@@ -41,7 +41,7 @@ public sealed class PointRenderer
     /// <param name="hideOutside">heights の範囲から外れた点を描かない</param>
     /// <param name="maxPoints">見えている点がこれより多いときは間引いて描く（ブロックの中はシャッフル済みなので、先頭だけでよい）</param>
     /// <returns>全点を描いたら 1、間引いたらその割合。中断したら -1</returns>
-    public double Render(PreviewCloud c, in OrbitCamera cam, int width, int height, float pointSize, (float Min, float Max)? heights, bool hideOutside,
+    public double Render(IReadOnlyList<PreviewCloud> clouds, in OrbitCamera cam, int width, int height, float pointSize, (float Min, float Max)? heights, bool hideOutside,
         long maxPoints, CancellationToken cancel)
     {
         if (_z.Length != width * height) { _z = new long[width * height]; Pixels = new int[width * height]; }
@@ -59,8 +59,9 @@ public sealed class PointRenderer
         var (h0, h1) = heights ?? (0, 1);
         float hs = 255f / Math.Max(0.001f, h1 - h0);
 
-        var visible = new List<PreviewCloud.Block>();
+        var visible = new List<(PreviewCloud Cloud, PreviewCloud.Block Block)>();
         long total = 0;
+        foreach (var c in clouds)
         foreach (var b in c.Blocks)
         {
             if (hide && (b.Center.Y + b.Radius < h0 || b.Center.Y - b.Radius > h1)) continue;
@@ -69,17 +70,17 @@ public sealed class PointRenderer
             if (bz + b.Radius < near) continue;
             if (MathF.Abs(Vector3.Dot(d, r)) * focal - bz * hx > b.Radius * nx) continue;
             if (MathF.Abs(Vector3.Dot(d, u)) * focal - bz * hy > b.Radius * ny) continue;
-            visible.Add(b);
+            visible.Add((c, b));
             total += b.Count;
         }
         double ratio = total > maxPoints ? (double)maxPoints / total : 1;
 
         const int slice = 1 << 16;
-        var work = new List<(int Start, int Count)>();
-        foreach (var b in visible)
+        var work = new List<(PreviewCloud Cloud, int Start, int Count)>();
+        foreach (var (c, b) in visible)
         {
             int count = ratio >= 1 ? b.Count : Math.Max(1, (int)(b.Count * ratio));
-            for (int s = 0; s < count; s += slice) work.Add((b.Start + s, Math.Min(slice, count - s)));
+            for (int s = 0; s < count; s += slice) work.Add((c, b.Start + s, Math.Min(slice, count - s)));
         }
 
         // 間引いた分だけ点を大きくして、隙間が増えないようにする
@@ -87,7 +88,7 @@ public sealed class PointRenderer
         Parallel.For(0, work.Count, (k, state) =>
         {
             if (cancel.IsCancellationRequested) { state.Stop(); return; }
-            var (start, count) = work[k];
+            var (c, start, count) = work[k];
             var pos = c.Positions.AsSpan(start, count);
             var col = c.Colors.AsSpan(start, count);
             for (int i = 0; i < pos.Length; i++)

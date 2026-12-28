@@ -60,6 +60,7 @@ public sealed class MainViewModel : ObservableObject
         _outputFileName = settings.OutputFileName;
         _format = settings.Format;
         _writeMetadata = settings.WriteMetadata;
+        _completeWalls = settings.CompleteWalls;
         _showMapPhoto = settings.ShowMapPhoto;
         foreach (var f in settings.Files.Where(f => File.Exists(f.Path)))
             AddFile(f.Path, f.Selected);
@@ -509,6 +510,9 @@ public sealed class MainViewModel : ObservableObject
         set { if (Set(ref _format, value)) UpdateAutoFileName(); }
     }
 
+    private bool _completeWalls;
+    public bool CompleteWalls { get => _completeWalls; set => Set(ref _completeWalls, value); }
+
     private bool _writeMetadata = true;
     /// <summary>入力・設定・結果をまとめたテキストも書き出す</summary>
     public bool WriteMetadata { get => _writeMetadata; set => Set(ref _writeMetadata, value); }
@@ -622,7 +626,9 @@ public sealed class MainViewModel : ObservableObject
     {
         if (!CheckCrop()) return;
         string output = OutputPath;
-        var existing = new ConvertOptions { OutputPath = output, Format = Format }.OutputFiles.Where(File.Exists).ToList();
+        var target = new ConvertOptions { OutputPath = output, Format = Format };
+        // 前の変換で作った壁のファイルも、上書き（補完しないときは削除）される
+        var existing = target.OutputFiles.Append(target.WallFile).Where(File.Exists).ToList();
         if (existing.Count > 0 &&
             DarkMessageBox.Show($"{string.Join("\n", existing)}\nは既にあります。上書きしますか？", "上書きの確認",
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
@@ -634,6 +640,7 @@ public sealed class MainViewModel : ObservableObject
             OutputPath = output,
             Format = Format,
             WriteMetadata = WriteMetadata,
+            CompleteWalls = CompleteWalls,
             SpatialDistance = SpatialDistance,
             SubsampleOrder = Order,
             Precision = Precision,
@@ -720,6 +727,7 @@ public sealed class MainViewModel : ObservableObject
         _settings.AutoFileName = AutoFileName;
         _settings.Format = Format;
         _settings.WriteMetadata = WriteMetadata;
+        _settings.CompleteWalls = CompleteWalls;
         _settings.ShowMapPhoto = ShowMapPhoto;
         _settings.Presets = Presets.ToList();
         _settings.WindowWidth = width;

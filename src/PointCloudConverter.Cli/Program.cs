@@ -30,6 +30,7 @@ internal static class Program
                 "stats" => Stats(args[1..], cts.Token),
                 "geo" => Geo(args[1..]),
                 "pcb-check" => PcbCheck(args[1..]),
+                "walls" => Walls(args[1..], cts.Token),
                 _ => throw new ArgumentException($"不明なコマンド: {args[0]}"),
             };
         }
@@ -55,6 +56,7 @@ internal static class Program
                   -o, --output <file>      出力ファイル（必須。拡張子は --format に合わせて付け替える）
                   --format pcb|txt|both    出力形式（既定 pcb = ビューア用バイナリ、txt = ASC テキスト）
                   --meta                   入力・設定・結果を <出力名>.info（テキスト）にも書く
+                  --walls                  建物の壁を点で補い、<出力名>.wall に書く（元の点群のファイルは変わらない）
                   --spatial <m>            間引きの最小距離（既定 0.3、0 で間引かない）
                   --order input|morton     間引きで点を調べる順番（既定 input = CloudCompare と同じ）
                   --prec <n>               座標の小数桁数（既定 2）
@@ -68,6 +70,9 @@ internal static class Program
                   --align-csv <file>       auto の地域ごとの推定値を CSV に書く（確認用）
                   --bucket <m>             並列処理の単位（既定 50）
                   --threads <n>            並列数（既定 CPU 数）
+
+              pcconv walls <file.pcb> [-o <file.wall>]
+                  変換済みの .pcb から建物の壁の点を補い、同名の .wall に書く（.pcb は変わらない）
 
               pcconv info <入力...>        LAS ヘッダーの一覧と、自動シフト量を表示
 
@@ -96,6 +101,7 @@ internal static class Program
                 case "-o": case "--output": o.OutputPath = Next(); break;
                 case "--spatial": o.SpatialDistance = double.Parse(Next(), Inv); break;
                 case "--meta": o.WriteMetadata = true; break;
+                case "--walls": o.CompleteWalls = true; break;
                 case "--prec": o.Precision = int.Parse(Next(), Inv); break;
                 case "--format":
                     o.Format = Next() switch
@@ -253,6 +259,42 @@ internal static class Program
     }
 
     // ---------------------------------------------------------------- geo（座標変換の検算）
+    // ---------------------------------------------------------------- walls（変換済みの .pcb に壁を補う）
+    private static int Walls(string[] args, CancellationToken cancel)
+    {
+        if (args.Length is not (1 or 3) || (args.Length == 3 && args[1] is not ("-o" or "--output")))
+            throw new ArgumentException("walls <file.pcb> [-o <file.wall>]");
+        string output = args.Length == 3 ? args[2] : Path.ChangeExtension(args[0], PcbWriter.WallExtension);
+        if (string.Equals(Path.GetFullPath(output), Path.GetFullPath(args[0]), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("出力に元のファイルは指定できません");
+        var sw = Stopwatch.StartNew();
+        var d = PcbReader.Read(args[0]);
+        // .pcb は Y が上、処理は Z が上
+        var buckets = new CloudPoint[d.Blocks.Length][];
+        Parallel.For(0, buckets.Length, i =>
+        {
+            var b = d.Blocks[i];
+            var pts = buckets[i] = new CloudPoint[b.Count];
+            for (int k = 0; k < pts.Length; k++)
+            {
+                long j = 3L * (b.Start + k);
+                pts[k] = new CloudPoint(d.Positions[j], d.Positions[j + 2], d.Positions[j + 1],
+                    (byte)d.Colors[j], (byte)d.Colors[j + 1], (byte)d.Colors[j + 2]);
+            }
+        });
+        float cell = d.CellSize;
+        d = null;
+        Console.WriteLine($"読み込み {sw.Elapsed.TotalSeconds:0.0} 秒");
+        sw.Restart();
+        var r = WallCompleter.Run(buckets, Environment.ProcessorCount, null, cancel);
+        Console.WriteLine($"壁の点 {r.Points:N0} 点（屋根 約 {r.Roofs:N0} か所、下が開いているため除外 {r.OpenRoofs:N0} か所、点が少なく対象外 {r.SparseTiles:N0} / {r.Tiles:N0} 区画）{sw.Elapsed.TotalSeconds:0.0} 秒");
+        Console.WriteLine($"最大メモリ {Process.GetCurrentProcess().PeakWorkingSet64 / 1e9:0.0} GB");
+        if (r.Points == 0) { Console.WriteLine("補う壁が見つからなかったため、ファイルは書きません"); return 0; }
+        PcbWriter.Write(output, r.Buckets, 2, cell, Environment.ProcessorCount, null, cancel);
+        Console.WriteLine($"{output}（{new FileInfo(output).Length:N0} バイト）");
+        return 0;
+    }
+
     // ---------------------------------------------------------------- pcb-check（.pcb の検証）
     private static int PcbCheck(string[] args)
     {

@@ -10,6 +10,12 @@
             <Button Content="開く…" Click="Open_Click" Margin="0,0,6,0"/>
             <Button Content="全体（斜め）" Click="Oblique_Click" Margin="0,0,6,0"/>
             <Button Content="真上から" Click="Top_Click" Margin="0,0,16,0"/>
+            <CheckBox x:Name="OriginalBox" Content="元の点群" IsChecked="True" IsEnabled="False" VerticalAlignment="Center" Margin="0,0,10,0"
+                      Checked="Layer_Changed" Unchecked="Layer_Changed" ToolTip="LAS から変換した、実測の点を表示します"/>
+            <CheckBox x:Name="WallBox" Content="補完した点" IsChecked="True" IsEnabled="False" VerticalAlignment="Center" Margin="0,0,10,0"
+                      Checked="Layer_Changed" Unchecked="Layer_Changed" ToolTipService.ShowOnDisabled="True"/>
+            <Button x:Name="MakeWallsButton" Content="壁を作る" Click="MakeWalls_Click" IsEnabled="False" Margin="0,0,16,0"
+                    ToolTip="開いている .pcb から、航空レーザーで抜けた建物の壁の点を計算し、同じ名前の .wall に保存して表示します。.pcb は変わりません"/>
             <TextBlock Text="色" VerticalAlignment="Center" Margin="0,0,6,0"/>
             <ComboBox x:Name="ColorBox" Width="100" SelectedIndex="0" SelectionChanged="Color_Changed">
                 <ComboBoxItem Content="点の色"/>

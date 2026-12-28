@@ -61,6 +61,7 @@ public sealed class AppSettings
     public bool ShowMapPhoto { get; set; } = true;
     /// <summary>メタ情報のテキストも書き出す</summary>
     public bool WriteMetadata { get; set; } = true;
+    public bool CompleteWalls { get; set; }
     /// <summary>表示確認の「高さ」の色分けを、ファイルの高低差に合わせる。false なら下の範囲（標高 m）に固定</summary>
     public bool PreviewHeightAuto { get; set; } = true;
     public float PreviewHeightMin { get; set; }

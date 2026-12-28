@@ -2,7 +2,9 @@ using System.Buffers;
 using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using PointCloudConverter.Core;
 using PointCloudConverter.Core.IO;
+using PointCloudConverter.Core.Processing;
 
 namespace PointCloudConverter.App.Preview;
 
@@ -17,10 +19,43 @@ public sealed class PreviewCloud
     public Vector3[] Positions { get; private init; } = [];
     public uint[] Colors { get; private init; } = []; // 0x00RRGGBB
     public Block[] Blocks { get; private init; } = [];
+    public float CellSize { get; private init; }
     public Vector3 Min { get; private init; }
     public Vector3 Max { get; private init; }
     /// <summary>点のおおよその間隔（m）。点の大きさの基準にする</summary>
     public float Spacing { get; private init; }
+
+    /// <summary>一緒に表示する、補った壁の点のファイル</summary>
+    public static string WallPathOf(string path) => System.IO.Path.ChangeExtension(path, PcbWriter.WallExtension);
+
+    /// <summary>この点群から建物の壁の点を補い、path に書く。壁が見つからなければ書かない（前からあるファイルもそのまま）</summary>
+    public WallCompleter.Result WriteWalls(string path, Action<double>? progress, CancellationToken cancel)
+    {
+        // 表示用は Y が上、処理は Z が上
+        var buckets = new CloudPoint[Blocks.Length][];
+        Parallel.For(0, buckets.Length, new ParallelOptions { CancellationToken = cancel }, i =>
+        {
+            var b = Blocks[i];
+            var pts = buckets[i] = new CloudPoint[b.Count];
+            for (int k = 0; k < pts.Length; k++)
+            {
+                var p = Positions[b.Start + k];
+                uint c = Colors[b.Start + k];
+                pts[k] = new CloudPoint(p.X, p.Z, p.Y, (byte)(c >> 16), (byte)(c >> 8), (byte)c);
+            }
+        });
+        var r = WallCompleter.Run(buckets, Environment.ProcessorCount, progress, cancel);
+        if (r.Points == 0) return r;
+        // 途中で閉じられても、書きかけのファイルを残さない
+        string tmp = path + ".tmp";
+        try
+        {
+            PcbWriter.Write(tmp, r.Buckets, 2, CellSize, Environment.ProcessorCount, null, cancel);
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally { File.Delete(tmp); }
+        return r;
+    }
 
     public static PreviewCloud Load(string path, IProgress<double>? progress, CancellationToken cancel)
     {
@@ -76,7 +111,7 @@ public sealed class PreviewCloud
         double area = Math.Min((double)nb * cell * cell, Math.Max(1e-4, (double)(max.X - min.X) * (max.Z - min.Z)));
         return new PreviewCloud
         {
-            Path = path, Count = n, Positions = pos, Colors = col, Blocks = blocks, Min = min, Max = max,
+            Path = path, Count = n, Positions = pos, Colors = col, Blocks = blocks, CellSize = cell, Min = min, Max = max,
             Spacing = (float)Math.Max(0.001, Math.Sqrt(area / n)),
         };
     }
