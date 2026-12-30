@@ -32,6 +32,12 @@ public static class MetadataWriter
             Line($"壁のファイル : {Path.GetFullPath(o.WallFile)}（{new FileInfo(o.WallFile).Length:N0} バイト）");
             Line($"壁の点数     : {r.WallPoints:N0}（計算で補った点。実測ではない）");
         }
+        if (r.WaterPoints > 0)
+        {
+            Line($"水面のファイル : {Path.GetFullPath(o.WaterFile)}（{new FileInfo(o.WaterFile).Length:N0} バイト）");
+            Line($"水面の点数   : {r.WaterPoints:N0}（計算で補った点。実測ではない）");
+            if ((o.WaterPhoto ?? o.Colorizer) is { } photo) Line($"水面の色     : {photo.Description}");
+        }
         if (!r.OutputBounds.IsEmpty)
         {
             var b = r.OutputBounds;
@@ -69,6 +75,7 @@ public static class MetadataWriter
         else Line($"切り抜き     : なし");
 
         Line($"壁の補完     : {(o.CompleteWalls ? "する" : "しない")}");
+        Line($"水面の補完   : {(o.CompleteWater ? "する" : "しない")}");
 
         s.AppendLine().AppendLine("[処理]");
         Line($"入力点数     : {r.InputPoints:N0}");
@@ -76,6 +83,7 @@ public static class MetadataWriter
         Line($"読み込み・間引き : {r.ReadTime.TotalSeconds:0.0} 秒");
         if (o.Colorizer != null) Line($"色付け       : {r.ColorizeTime.TotalSeconds:0.0} 秒");
         if (o.CompleteWalls) Line($"壁の補完     : {r.WallTime.TotalSeconds:0.0} 秒（屋根 約 {r.WallRoofs:N0} か所、下が開いているため除外 {r.WallOpenRoofs:N0} か所）");
+        if (o.CompleteWater) Line($"水面の補完   : {r.WaterTime.TotalSeconds:0.0} 秒（水域 {r.WaterBodies:N0} か所、{r.WaterArea:N0} m²）");
         Line($"書き出し     : {r.WriteTime.TotalSeconds:0.0} 秒");
 
         s.AppendLine();

@@ -61,6 +61,7 @@ public sealed class MainViewModel : ObservableObject
         _format = settings.Format;
         _writeMetadata = settings.WriteMetadata;
         _completeWalls = settings.CompleteWalls;
+        _completeWater = settings.CompleteWater;
         _showMapPhoto = settings.ShowMapPhoto;
         foreach (var f in settings.Files.Where(f => File.Exists(f.Path)))
             AddFile(f.Path, f.Selected);
@@ -512,6 +513,8 @@ public sealed class MainViewModel : ObservableObject
 
     private bool _completeWalls;
     public bool CompleteWalls { get => _completeWalls; set => Set(ref _completeWalls, value); }
+    private bool _completeWater;
+    public bool CompleteWater { get => _completeWater; set => Set(ref _completeWater, value); }
 
     private bool _writeMetadata = true;
     /// <summary>入力・設定・結果をまとめたテキストも書き出す</summary>
@@ -627,8 +630,8 @@ public sealed class MainViewModel : ObservableObject
         if (!CheckCrop()) return;
         string output = OutputPath;
         var target = new ConvertOptions { OutputPath = output, Format = Format };
-        // 前の変換で作った壁のファイルも、上書き（補完しないときは削除）される
-        var existing = target.OutputFiles.Append(target.WallFile).Where(File.Exists).ToList();
+        // 前の変換で作った壁と水面のファイルも、上書き（補完しないときは削除）される
+        var existing = target.OutputFiles.Append(target.WallFile).Append(target.WaterFile).Where(File.Exists).ToList();
         if (existing.Count > 0 &&
             DarkMessageBox.Show($"{string.Join("\n", existing)}\nは既にあります。上書きしますか？", "上書きの確認",
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
@@ -641,6 +644,7 @@ public sealed class MainViewModel : ObservableObject
             Format = Format,
             WriteMetadata = WriteMetadata,
             CompleteWalls = CompleteWalls,
+            CompleteWater = CompleteWater,
             SpatialDistance = SpatialDistance,
             SubsampleOrder = Order,
             Precision = Precision,
@@ -663,6 +667,9 @@ public sealed class MainViewModel : ObservableObject
                 ManualOffset = PhotoOffsetMode == PhotoOffsetMode.Manual ? ParseOffset(PhotoOffsetText) : (0, 0),
             };
         }
+
+        // LAS の色を使うときも、水面の色だけは写真から取る。系が分からなければ周りの点の色になる
+        if (CompleteWater && !IsPhotoColor && EffectiveZone is int waterZone) options.WaterPhoto = new GsiPhotoColorizer(waterZone);
 
         AppendLog(string.Create(Inv,
             $"開始: {options.InputFiles.Count} ファイル、間引き {SpatialDistance} m、小数 {Precision} 桁{(UseCrop ? "、切り抜きあり" : "")} → {output}"));
@@ -728,6 +735,7 @@ public sealed class MainViewModel : ObservableObject
         _settings.Format = Format;
         _settings.WriteMetadata = WriteMetadata;
         _settings.CompleteWalls = CompleteWalls;
+        _settings.CompleteWater = CompleteWater;
         _settings.ShowMapPhoto = ShowMapPhoto;
         _settings.Presets = Presets.ToList();
         _settings.WindowWidth = width;

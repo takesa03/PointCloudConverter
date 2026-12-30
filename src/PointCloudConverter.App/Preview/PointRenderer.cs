@@ -1,4 +1,5 @@
 using System.Numerics;
+using PointCloudConverter.Core.Coloring;
 using System.Runtime.CompilerServices;
 
 namespace PointCloudConverter.App.Preview;
@@ -40,9 +41,12 @@ public sealed class PointRenderer
     /// <param name="heights">高さで色分けする範囲。外れた点は両端の色にする。null なら点の色で描く</param>
     /// <param name="hideOutside">heights の範囲から外れた点を描かない</param>
     /// <param name="maxPoints">見えている点がこれより多いときは間引いて描く（ブロックの中はシャッフル済みなので、先頭だけでよい）</param>
+    /// <param name="fromOriginal">保存されている色ではなく、元の色に tone をかけて描く（tone が null なら元の色のまま）</param>
+    /// <param name="spot">このまとまりのほかは暗く描く（どの場所を選んだかを示すため）</param>
     /// <returns>全点を描いたら 1、間引いたらその割合。中断したら -1</returns>
     public double Render(IReadOnlyList<PreviewCloud> clouds, in OrbitCamera cam, int width, int height, float pointSize, (float Min, float Max)? heights, bool hideOutside,
-        long maxPoints, CancellationToken cancel)
+        long maxPoints, CancellationToken cancel, bool fromOriginal = false, ToneTransform? tone = null,
+        (ToneModel Model, int Region)? spot = null)
     {
         if (_z.Length != width * height) { _z = new long[width * height]; Pixels = new int[width * height]; }
         Width = width; Height = height;
@@ -90,7 +94,7 @@ public sealed class PointRenderer
             if (cancel.IsCancellationRequested) { state.Stop(); return; }
             var (c, start, count) = work[k];
             var pos = c.Positions.AsSpan(start, count);
-            var col = c.Colors.AsSpan(start, count);
+            var col = (fromOriginal ? c.Original : c.Colors).AsSpan(start, count);
             for (int i = 0; i < pos.Length; i++)
             {
                 if (hide && (pos[i].Y < h0 || pos[i].Y > h1)) continue;
@@ -100,7 +104,9 @@ public sealed class PointRenderer
                 float inv = 1 / pz;
                 float px = hx + Vector3.Dot(d, r) * focal * inv, py = hy - Vector3.Dot(d, u) * focal * inv;
                 if (!(px > -MaxPointPixels && py > -MaxPointPixels && px < width + MaxPointPixels && py < height + MaxPointPixels)) continue;
-                uint color = byHeight ? HeightColors[(int)Math.Clamp((pos[i].Y - h0) * hs, 0f, 255f)] : col[i];
+                uint color = byHeight ? HeightColors[(int)Math.Clamp((pos[i].Y - h0) * hs, 0f, 255f)]
+                    : tone != null ? tone.Apply(pos[i].X, pos[i].Z, col[i]) : col[i];
+                if (spot is { } sp && sp.Model.RegionAt(pos[i].X, pos[i].Z) != sp.Region) color = color >> 2 & 0x3F3F3F;
                 long v = (long)BitConverter.SingleToUInt32Bits(pz) << 32 | color;
                 int s = Math.Clamp((int)(size * inv + 0.5f), 1, MaxPointPixels);
                 if (s == 1)

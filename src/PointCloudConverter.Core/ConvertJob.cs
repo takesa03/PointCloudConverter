@@ -49,6 +49,12 @@ public sealed class ConvertOptions
     public bool CompleteWalls { get; set; }
     /// <summary>補った壁の点のファイル。中身は .pcb と同じ形式。ビューアは同名の点群と一緒に読み、別々に表示を切り替える</summary>
     public string WallFile => Path.ChangeExtension(OutputPath, PcbWriter.WallExtension);
+    /// <summary>レーザーが返らずに抜けた水面を点で補い、WaterFile に書き出す（元の点群のファイルは変わらない）</summary>
+    public bool CompleteWater { get; set; }
+    /// <summary>補った水面の点のファイル。中身は .pcb と同じ形式</summary>
+    public string WaterFile => Path.ChangeExtension(OutputPath, PcbWriter.WaterExtension);
+    /// <summary>補った水面に色を付ける写真。null なら Colorizer、それもなければ周りの点の色を使う</summary>
+    public IPointColorizer? WaterPhoto { get; set; }
     /// <summary>間引きの最小距離（m）。0 なら間引かない</summary>
     public double SpatialDistance { get; set; } = 0.3;
     /// <summary>間引きで点を調べる順番（既定は CloudCompare と同じ入力順）</summary>
@@ -87,6 +93,11 @@ public sealed class ConvertResult
     public int WallRoofs { get; init; }
     public int WallOpenRoofs { get; init; }
     public TimeSpan WallTime { get; init; }
+    /// <summary>補った水面の点の数、水域の数、面積（m²）</summary>
+    public long WaterPoints { get; init; }
+    public int WaterBodies { get; init; }
+    public double WaterArea { get; init; }
+    public TimeSpan WaterTime { get; init; }
     public List<string> Warnings { get; init; } = new();
 }
 
@@ -207,6 +218,29 @@ public sealed class ConvertJob
                 warnings.Add($"点が少なすぎるため、{walls.Tiles:N0} 区画のうち {walls.SparseTiles:N0} 区画では壁を補えませんでした");
         }
 
+        // 5d. 水面の補完
+        WaterCompleter.Result? water = null;
+        var waterTime = TimeSpan.Zero;
+        if (_o.CompleteWater)
+        {
+            sw.Restart();
+            var all = results.Where(r => r != null && r.Count > 0).Select(r => r!.Points).ToList();
+            water = WaterCompleter.Run(all, _o.MaxParallelism, f => Report("水面の補完", f), cancel);
+            Report("水面の補完", 1, $"水面の点 {water.Points:N0} 点（水域 {water.Bodies:N0} か所、{water.Area:N0} m²）");
+            if (water.Points > 0)
+            {
+                var photo = _o.WaterPhoto ?? _o.Colorizer;
+                if (photo == null) warnings.Add("点群の場所（平面直角座標の系）が分からないため、水面の色は周りの点から付けました");
+                try { WaterPainter.Paint(water, all, photo, shift, Report, cancel); }
+                catch (InvalidOperationException ex) when (photo != null)
+                {
+                    warnings.Add($"航空写真を使えないため、水面の色は周りの点から付けました: {ex.Message}");
+                    WaterPainter.Paint(water, all, null, shift, Report, cancel);
+                }
+            }
+            waterTime = sw.Elapsed;
+        }
+
         // 6. 書き出し
         sw.Restart();
         long written = results.Sum(r => (long)(r?.Count ?? 0));
@@ -237,6 +271,25 @@ public sealed class ConvertJob
             File.Delete(_o.WallFile);
             Report("書き出し", 1, $"前の変換の {Path.GetFileName(_o.WallFile)} を削除しました");
         }
+        if (water is { Points: > 0 })
+        {
+            PcbWriter.Write(_o.WaterFile, water.Buckets, _o.Precision, _o.PcbCellSize, _o.MaxParallelism,
+                (d, t) => Report("書き出し (water)", (double)d / Math.Max(1, t)), cancel);
+            Report("書き出し (water)", 1, $"{Path.GetFileName(_o.WaterFile)}: {water.Points:N0} 点");
+        }
+        else if (File.Exists(_o.WaterFile))
+        {
+            File.Delete(_o.WaterFile);
+            Report("書き出し", 1, $"前の変換の {Path.GetFileName(_o.WaterFile)} を削除しました");
+        }
+        if (_o.OutputPath.EndsWith(".pcb", StringComparison.OrdinalIgnoreCase))
+            foreach (string old in new[] { Coloring.ColorFile.PathOf(_o.OutputPath), Coloring.ColorFile.PathOf(_o.WallFile), Coloring.ColorFile.PathOf(_o.WaterFile) })
+                if (File.Exists(old))
+                {
+                    // 点の並びが変わったので、前の変換の「元の色」はもう使えない
+                    File.Delete(old);
+                    Report("書き出し", 1, $"前の変換の {Path.GetFileName(old)} を削除しました");
+                }
         var writeTime = sw.Elapsed;
 
         var result = new ConvertResult
@@ -253,6 +306,10 @@ public sealed class ConvertJob
             WallRoofs = walls?.Roofs ?? 0,
             WallOpenRoofs = walls?.OpenRoofs ?? 0,
             WallTime = wallTime,
+            WaterPoints = water?.Points ?? 0,
+            WaterBodies = water?.Bodies ?? 0,
+            WaterArea = water?.Area ?? 0,
+            WaterTime = waterTime,
             Warnings = warnings,
         };
         if (_o.WriteMetadata)

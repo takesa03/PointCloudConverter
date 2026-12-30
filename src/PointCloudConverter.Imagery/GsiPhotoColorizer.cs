@@ -39,7 +39,7 @@ public sealed class GsiPhotoColorizer : IPointColorizer
     /// <summary>Auto の推定結果を地域ごとに書き出す CSV（確認用、null なら書かない）</summary>
     public string? AlignmentCsvPath { get; init; }
     public PhotoAligner Aligner { get; init; } = new();
-    /// <summary>直前の Auto の推定結果</summary>
+    /// <summary>Auto の推定結果（最初の色付けのときに 1 回だけ推定する）</summary>
     public PhotoAligner.Result? LastAlignment { get; private set; }
 
     public GsiPhotoColorizer(int zone, int zoom = DefaultZoom, GsiTileStore? store = null)
@@ -106,7 +106,6 @@ public sealed class GsiPhotoColorizer : IPointColorizer
 
         // 3. 位置のずれ
         Func<double, double, (double, double)> offsetAt = (_, _) => (0, 0);
-        LastAlignment = null;
         if (OffsetMode == PhotoOffsetMode.Manual)
         {
             var m = ManualOffset;
@@ -114,10 +113,13 @@ public sealed class GsiPhotoColorizer : IPointColorizer
         }
         else if (OffsetMode == PhotoOffsetMode.Auto)
         {
-            var al = Aligner.Estimate(blocks, shift, photo, f => report("位置合わせ", f, null), cancel);
-            LastAlignment = al;
-            foreach (var line in al.Summary()) report("位置合わせ", 1, line);
-            if (AlignmentCsvPath != null) File.WriteAllText(AlignmentCsvPath, al.ToCsv());
+            // 同じ点群の続き（補った水面など）には、最初に推定した結果をそのまま使う
+            if (LastAlignment is not { } al)
+            {
+                LastAlignment = al = Aligner.Estimate(blocks, shift, photo, f => report("位置合わせ", f, null), cancel);
+                foreach (var line in al.Summary()) report("位置合わせ", 1, line);
+                if (AlignmentCsvPath != null) File.WriteAllText(AlignmentCsvPath, al.ToCsv());
+            }
             offsetAt = al.OffsetAt;
         }
 

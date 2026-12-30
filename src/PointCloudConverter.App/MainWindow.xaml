@@ -258,6 +258,9 @@
                     <CheckBox DockPanel.Dock="Right" Content="建物の壁を補う" IsChecked="{Binding CompleteWalls}"
                               VerticalAlignment="Center" Margin="10,0,0,0"
                               ToolTip="航空レーザーで抜ける垂直の壁を推定し、近くの点の色を付けた点で埋めます。補った点は「出力名.wall」に分けて書くので、元の点群は変わりません。ビューアでは別々に表示を切り替えられます"/>
+                    <CheckBox DockPanel.Dock="Right" Content="水面を補う" IsChecked="{Binding CompleteWater}"
+                              VerticalAlignment="Center" Margin="10,0,0,0"
+                              ToolTip="レーザーが返らずに抜けた川・池・海の水面を、周りの点から求めた高さの点で埋めます。色は国土地理院の航空写真から取り、周りの点の色になじませます。補った点は「出力名.water」に分けて書くので、元の点群は変わりません"/>
                     <Button DockPanel.Dock="Right" Content="参照…" Command="{Binding BrowseOutputCommand}" Margin="6,0,0,0"/>
                     <TextBox Text="{Binding OutputDirectory, UpdateSourceTrigger=PropertyChanged}"/>
                 </DockPanel>

@@ -37,6 +37,13 @@ public sealed class GsiTileStore
         _sharedCache = Directory.Exists(shared) ? shared : null;
     }
 
+    /// <summary>写真が手元にあるか（取り寄せずに使えるか）</summary>
+    public bool IsCached(int zoom, int x, int y)
+    {
+        string rel = Path.Combine(zoom.ToString(Inv), x.ToString(Inv), y.ToString(Inv) + ".jpg");
+        return File.Exists(Path.Combine(CacheDirectory, rel)) || _sharedCache != null && File.Exists(Path.Combine(_sharedCache, rel));
+    }
+
     private static HttpClient MakeHttp()
     {
         var c = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };

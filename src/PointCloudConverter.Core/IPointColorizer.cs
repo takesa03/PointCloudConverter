@@ -8,6 +8,9 @@ public interface IPointColorizer
     /// <summary>ログに出す説明（出典を含める）</summary>
     string Description { get; }
 
+    /// <summary>色が分からない場所の点に付ける色</summary>
+    (byte R, byte G, byte B) MissingColor { get; }
+
     /// <summary>
     /// blocks の各点の R,G,B を書き換える。点の座標はシフト後なので、元の座標は (点 − shift)。
     /// 進捗とメッセージは report(段階, 割合, メッセージ) で返す。

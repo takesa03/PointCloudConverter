@@ -22,6 +22,8 @@ public static class PcbWriter
     public const int Version = 1;
     /// <summary>補った壁の点のファイルの拡張子（中身は .pcb と同じ形式）</summary>
     public const string WallExtension = ".wall";
+    /// <summary>補った水面の点のファイル。中身は .pcb と同じ形式</summary>
+    public const string WaterExtension = ".water";
     public const float DefaultCellSize = 100f;
     // ヘッダは 5 項目 × 4 バイト = 20 バイト（ビューアの PcbFile.Save と同じ。仕様書の「24 + 32·B + 24·N」の 24 は誤り）
     private const int HeaderBytes = 20, BlockBytes = 32, Chunk = 1 << 20;

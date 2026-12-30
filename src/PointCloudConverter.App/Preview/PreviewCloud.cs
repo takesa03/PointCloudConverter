@@ -3,8 +3,10 @@ using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using PointCloudConverter.Core;
+using PointCloudConverter.Core.Coloring;
 using PointCloudConverter.Core.IO;
 using PointCloudConverter.Core.Processing;
+using PointCloudConverter.Imagery;
 
 namespace PointCloudConverter.App.Preview;
 
@@ -17,7 +19,15 @@ public sealed class PreviewCloud
     public int Count { get; private init; }
     /// <summary>Y が上（X = 東、Z = 北）</summary>
     public Vector3[] Positions { get; private init; } = [];
-    public uint[] Colors { get; private init; } = []; // 0x00RRGGBB
+    /// <summary>ファイルに書かれている色。0x00RRGGBB</summary>
+    public uint[] Colors { get; private set; } = [];
+    /// <summary>調整する前の、元の色。調整していなければ Colors と同じもの</summary>
+    public uint[] Original { get; private set; } = [];
+    /// <summary>色の調整の状態。Settings は、いま Colors に反映されているもの</summary>
+    public ToneModel? ToneModel { get; private set; }
+    public ToneSettings ToneSettings { get; private set; } = new();
+    /// <summary>元の色のファイル（.color）を使えなかった理由</summary>
+    public string? ColorFileError { get; private set; }
     public Block[] Blocks { get; private init; } = [];
     public float CellSize { get; private init; }
     public Vector3 Min { get; private init; }
@@ -25,11 +35,44 @@ public sealed class PreviewCloud
     /// <summary>点のおおよその間隔（m）。点の大きさの基準にする</summary>
     public float Spacing { get; private init; }
 
+    /// <summary>一緒に表示する、補った水面の点のファイル</summary>
+    public static string WaterPathOf(string path) => System.IO.Path.ChangeExtension(path, PcbWriter.WaterExtension);
     /// <summary>一緒に表示する、補った壁の点のファイル</summary>
     public static string WallPathOf(string path) => System.IO.Path.ChangeExtension(path, PcbWriter.WallExtension);
 
     /// <summary>この点群から建物の壁の点を補い、path に書く。壁が見つからなければ書かない（前からあるファイルもそのまま）</summary>
     public WallCompleter.Result WriteWalls(string path, Action<double>? progress, CancellationToken cancel)
+    {
+        var r = WallCompleter.Run(Buckets(cancel), Environment.ProcessorCount, progress, cancel);
+        if (r.Points > 0) SaveExtra(path, r.Buckets, cancel);
+        return r;
+    }
+
+    /// <summary>この点群の抜けた水面を補い、path に書く。水域が見つからなければ書かない（前からあるファイルもそのまま）</summary>
+    /// <returns>結果と、写真の色を使えた割合。Place は写真の場所を何から求めたか（分からなければ null）</returns>
+    public (WaterCompleter.Result Water, double Photo, string? Place, string Problem) WriteWater(string path, Action<string>? status, CancellationToken cancel)
+    {
+        var buckets = Buckets(cancel);
+        var r = WaterCompleter.Run(buckets, Environment.ProcessorCount, p => status?.Invoke($"水面を計算中… {p * 100:0}%"), cancel);
+        if (r.Points == 0) return (r, 0, null, "");
+        status?.Invoke("場所を確認中…");
+        var geo = GeoReference.Find(Path, buckets, cancel);
+        string problem = geo == null ? "点群の場所が分かりませんでした" : "";
+        double photo = 0;
+        void Report(string stage, double f, string? text) { if (text == null) status?.Invoke($"{stage}… {f * 100:0}%"); }
+        try { photo = WaterPainter.Paint(r, buckets, geo?.Colorizer(), geo?.Shift ?? Vector3d.Zero, Report, cancel); }
+        catch (InvalidOperationException ex) when (geo != null)
+        {
+            problem = ex.Message;
+            WaterPainter.Paint(r, buckets, null, geo.Shift, Report, cancel);
+        }
+        status?.Invoke("保存中…");
+        SaveExtra(path, r.Buckets, cancel);
+        return (r, photo, geo?.Source, problem);
+    }
+
+    /// <summary>補完の処理で使う形にした点群。色は元の色（色の調整は、補った点にあとで同じものをかける）</summary>
+    private CloudPoint[][] Buckets(CancellationToken cancel)
     {
         // 表示用は Y が上、処理は Z が上
         var buckets = new CloudPoint[Blocks.Length][];
@@ -40,21 +83,33 @@ public sealed class PreviewCloud
             for (int k = 0; k < pts.Length; k++)
             {
                 var p = Positions[b.Start + k];
-                uint c = Colors[b.Start + k];
+                uint c = Original[b.Start + k];
                 pts[k] = new CloudPoint(p.X, p.Z, p.Y, (byte)(c >> 16), (byte)(c >> 8), (byte)c);
             }
         });
-        var r = WallCompleter.Run(buckets, Environment.ProcessorCount, progress, cancel);
-        if (r.Points == 0) return r;
+        return buckets;
+    }
+
+    private void SaveExtra(string path, List<BucketPoints> points, CancellationToken cancel)
+    {
         // 途中で閉じられても、書きかけのファイルを残さない
         string tmp = path + ".tmp";
         try
         {
-            PcbWriter.Write(tmp, r.Buckets, 2, CellSize, Environment.ProcessorCount, null, cancel);
+            PcbWriter.Write(tmp, points, 2, CellSize, Environment.ProcessorCount, null, cancel);
             File.Move(tmp, path, overwrite: true);
         }
         finally { File.Delete(tmp); }
-        return r;
+        ColorFile.Apply(path, ToneModel, ToneSettings, cancel);
+    }
+
+    /// <summary>元の色に調整をかけて、ファイルを書き換える。元の色は .color に残す</summary>
+    public void SaveTone(ToneModel? model, ToneSettings settings, Action<double>? progress)
+    {
+        var adjusted = new uint[Count];
+        new ToneTransform(model, settings).Apply(Positions, Original, adjusted, CancellationToken.None);
+        ColorFile.Save(Path, Original, Colors, adjusted, model, settings, progress, CancellationToken.None);
+        (Colors, ToneModel, ToneSettings, ColorFileError) = (adjusted, model, settings, null);
     }
 
     public static PreviewCloud Load(string path, IProgress<double>? progress, CancellationToken cancel)
@@ -109,8 +164,13 @@ public sealed class PreviewCloud
 
         // 点のあるブロックの面積から見積もる。1 ブロックだけなら実際の範囲を使う
         double area = Math.Min((double)nb * cell * cell, Math.Max(1e-4, (double)(max.X - min.X) * (max.Z - min.Z)));
+        ColorFile.State? tone = null;
+        string? toneError = null;
+        try { tone = ColorFile.Load(path, col); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { toneError = ex.Message; }
         return new PreviewCloud
         {
+            Original = tone?.Original ?? col, ToneModel = tone?.Model, ToneSettings = tone?.Settings ?? new(), ColorFileError = toneError,
             Path = path, Count = n, Positions = pos, Colors = col, Blocks = blocks, CellSize = cell, Min = min, Max = max,
             Spacing = (float)Math.Max(0.001, Math.Sqrt(area / n)),
         };

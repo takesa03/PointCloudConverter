@@ -12,10 +12,14 @@
             <Button Content="真上から" Click="Top_Click" Margin="0,0,16,0"/>
             <CheckBox x:Name="OriginalBox" Content="元の点群" IsChecked="True" IsEnabled="False" VerticalAlignment="Center" Margin="0,0,10,0"
                       Checked="Layer_Changed" Unchecked="Layer_Changed" ToolTip="LAS から変換した、実測の点を表示します"/>
-            <CheckBox x:Name="WallBox" Content="補完した点" IsChecked="True" IsEnabled="False" VerticalAlignment="Center" Margin="0,0,10,0"
+            <CheckBox x:Name="WallBox" Content="補った壁" IsChecked="True" IsEnabled="False" VerticalAlignment="Center" Margin="0,0,10,0"
                       Checked="Layer_Changed" Unchecked="Layer_Changed" ToolTipService.ShowOnDisabled="True"/>
             <Button x:Name="MakeWallsButton" Content="壁を作る" Click="MakeWalls_Click" IsEnabled="False" Margin="0,0,16,0"
                     ToolTip="開いている .pcb から、航空レーザーで抜けた建物の壁の点を計算し、同じ名前の .wall に保存して表示します。.pcb は変わりません"/>
+            <CheckBox x:Name="WaterBox" Content="補った水面" IsChecked="True" IsEnabled="False" VerticalAlignment="Center" Margin="0,0,10,0"
+                      Checked="Layer_Changed" Unchecked="Layer_Changed" ToolTipService.ShowOnDisabled="True"/>
+            <Button x:Name="MakeWaterButton" Content="水面を作る" Click="MakeWater_Click" IsEnabled="False" Margin="0,0,16,0"
+                    ToolTip="開いている .pcb から、レーザーが返らずに抜けた川・池・海の水面の点を計算し、同じ名前の .water に保存して表示します。色は国土地理院の航空写真から取り、周りになじませます。.pcb は変わりません"/>
             <TextBlock Text="色" VerticalAlignment="Center" Margin="0,0,6,0"/>
             <ComboBox x:Name="ColorBox" Width="100" SelectedIndex="0" SelectionChanged="Color_Changed">
                 <ComboBoxItem Content="点の色"/>
@@ -34,12 +38,57 @@
             <TextBlock Text="点の大きさ" VerticalAlignment="Center" Margin="16,0,6,0"/>
             <Slider x:Name="SizeSlider" Width="130" Minimum="0" Maximum="3" Value="1.5" VerticalAlignment="Center"
                     ValueChanged="Size_Changed" ToolTip="点の間隔に対する大きさ。左端なら 1 画素"/>
+            <CheckBox x:Name="ToneBox" Content="色を調整" VerticalAlignment="Center" Margin="16,0,0,0" Click="ToneBox_Click"
+                      ToolTip="撮影の違いによる色調の差をそろえたり、明るさや鮮やかさを変えたりするパネルを開きます"/>
         </WrapPanel>
         <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
             <TextBlock x:Name="StatusText" DockPanel.Dock="Right" Margin="12,0,0,0"/>
             <TextBlock Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"
                        Text="左ドラッグ: 回転　右ドラッグ: 前後左右に移動（Shift で上下）　ホイール: 拡大縮小　ダブルクリック: その場所へ寄る"/>
         </DockPanel>
+        <GroupBox x:Name="TonePanel" Header="色の調整" DockPanel.Dock="Right" Width="290" Margin="8,0,0,0" Padding="10,6,4,8" Visibility="Collapsed">
+            <DockPanel IsEnabled="False" x:Name="ToneContent">
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,8,6,0">
+                    <CheckBox x:Name="CompareBox" Content="元の色を表示（見比べる）" Margin="0,0,0,8" Click="Compare_Click"/>
+                    <Button x:Name="SaveToneButton" Content="この色で保存" Click="SaveTone_Click"
+                            ToolTip="開いている .pcb（と補完した点）の色を書き換えます。元の色は同じ名前の .color に残るので、いつでも戻せます"/>
+                    <Button Content="元の色に戻す" Click="ResetTone_Click" Margin="0,6,0,0"
+                            ToolTip="すべての調整を 0 にします。ファイルも戻すには、このあと保存してください"/>
+                    <TextBlock x:Name="ToneStatus" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{StaticResource TextSecondaryBrush}"/>
+                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="1. 全体の色調をそろえる" FontWeight="SemiBold"/>
+                        <Button x:Name="AnalyzeButton" Content="色調の境目を探す" Click="Analyze_Click" Margin="0,6,0,0"
+                                ToolTip="点の色だけから、撮影日などの違いで色調が変わる境目と、航空写真をつなぎ合わせた継ぎ目の濃淡を探し、差が目立たなくなる補正を計算します"/>
+                        <TextBlock x:Name="RegionText" TextWrapping="Wrap" Margin="0,6,0,0" Foreground="{StaticResource TextSecondaryBrush}"/>
+                        <StackPanel x:Name="HarmonizePanel" IsEnabled="False">
+                            <StackPanel x:Name="StrengthHost"/>
+                            <TextBlock Text="基準の色" Margin="0,8,0,2"/>
+                            <DockPanel>
+                                <Button x:Name="PickButton" Content="画面で選ぶ" DockPanel.Dock="Right" Margin="6,0,0,0" Click="Pick_Click"
+                                        ToolTip="押してから点群をクリックすると、その場所の色調に全体を合わせます"/>
+                                <ComboBox x:Name="BaseBox" SelectionChanged="Base_Changed"/>
+                            </DockPanel>
+                        </StackPanel>
+                        <TextBlock Text="2. 記憶色に近づける（微調整）" FontWeight="SemiBold" Margin="0,18,0,0"/>
+                        <TextBlock Text="調整する範囲" Margin="0,8,0,2"/>
+                        <DockPanel>
+                            <Button x:Name="PickTargetButton" Content="画面で選ぶ" DockPanel.Dock="Right" Margin="6,0,0,0" Click="PickTarget_Click"
+                                    ToolTip="押してから点群をクリックすると、その場所だけを調整できます"/>
+                            <ComboBox x:Name="TargetBox" SelectionChanged="Target_Changed" ToolTipService.ShowOnDisabled="True"
+                                      ToolTip="全体を同じように調整するか、色調の違う場所ごとに調整するかを選びます。場所は「境目を探す」で見つかったもので、● は上乗せした調整がある場所です"/>
+                        </DockPanel>
+                        <TextBlock x:Name="TargetText" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="{StaticResource TextSecondaryBrush}"/>
+                        <DockPanel Margin="0,6,0,0">
+                            <Button x:Name="ZeroButton" Content="微調整を 0 に" DockPanel.Dock="Right" Margin="6,0,0,0" Click="ZeroFine_Click"/>
+                            <Button x:Name="MemoryButton" Content="おすすめの値" Click="Memory_Click" ToolTip="緑を鮮やかに、全体を少し明るくくっきりさせる、控えめな組み合わせです。ここから好みに合わせてください"/>
+                        </DockPanel>
+                        <StackPanel x:Name="FineHost"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </GroupBox>
         <Border x:Name="Surface" Background="#1E2228" ClipToBounds="True" SizeChanged="Surface_SizeChanged"
                 MouseDown="Surface_MouseDown" MouseMove="Surface_MouseMove" MouseUp="Surface_MouseUp" MouseWheel="Surface_MouseWheel">
             <Grid>

@@ -9,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using PointCloudConverter.Core.Coloring;
 
 namespace PointCloudConverter.App.Preview;
 
@@ -20,7 +21,7 @@ public partial class PreviewWindow : Window
     private const long MovingPoints = 3_000_000;
 
     private readonly PointRenderer _renderer = new();
-    private PreviewCloud? _cloud, _walls; // 元の点群と、補った壁の点（なければ null）
+    private PreviewCloud? _cloud, _walls, _water; // 元の点群と、補った壁・水面の点（なければ null）
     private OrbitCamera _camera, _drawnCamera;
     private WriteableBitmap? _bitmap;
     private CancellationTokenSource _loadCts = new();
@@ -66,24 +67,29 @@ public partial class PreviewWindow : Window
         }
         _updatingRange = false;
         ShowRange();
+        BuildToneSliders();
+        Closing += Window_Closing;
         Closed += (_, _) =>
         {
             _closed = true;
             _loadCts.Cancel();
             _fullCts?.Cancel();
-            _cloud = _walls = null;
+            _cloud = _walls = _water = null;
             // 数 GB になることがあるので、すぐに返す
             Dispatcher.BeginInvoke(() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true),
                 DispatcherPriority.ApplicationIdle);
+            _spotTimer.Stop();
         };
     }
 
     public async void Open(string path)
     {
+        if (_savingTone || !ConfirmDiscardTone()) return;
         _loadCts.Cancel();
         var cts = _loadCts = new CancellationTokenSource();
         _fullCts?.Cancel();
-        _cloud = _walls = null; // 前の点群のメモリを先に手放す
+        _cloud = _walls = _water = null; // 前の点群のメモリを先に手放す
+        LoadTone();
         _bitmap = null;
         View.Source = null;
         Legend.Visibility = Visibility.Collapsed;
@@ -93,28 +99,32 @@ public partial class PreviewWindow : Window
         MessageText.Visibility = Visibility.Visible;
         try
         {
-            string wallPath = PreviewCloud.WallPathOf(path);
-            bool hasWalls = File.Exists(wallPath) && !string.Equals(wallPath, path, StringComparison.OrdinalIgnoreCase);
-            WallBox.IsEnabled = OriginalBox.IsEnabled = MakeWallsButton.IsEnabled = false;
-            long need = (new FileInfo(path).Length + (hasWalls ? new FileInfo(wallPath).Length : 0)) / 3 * 2;
+            string wallPath = PreviewCloud.WallPathOf(path), waterPath = PreviewCloud.WaterPathOf(path);
+            WaterBox.IsEnabled = WallBox.IsEnabled = OriginalBox.IsEnabled = false;
+            SetMakeButtons(false);
+            // 元の色（1 点 3 バイト）も 4 バイトに詰めて持つ
+            long need = new[] { path, wallPath, waterPath }.Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists)
+                .Sum(f => new FileInfo(f).Length / 3 * 2 + (File.Exists(ColorFile.PathOf(f)) ? new FileInfo(ColorFile.PathOf(f)).Length / 3 * 4 : 0));
             if (need > GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.8)
                 throw new InvalidOperationException($"表示に約 {need / 1e9:0.0} GB のメモリが必要なため、この PC では開けません");
             var progress = new Progress<double>(p => { if (cts == _loadCts && _cloud == null) MessageText.Text = $"読み込み中… {p * 100:0}%"; });
             var cloud = await Task.Run(() => PreviewCloud.Load(path, progress, cts.Token));
-            // 壁のファイルだけが読めないときは、元の点群だけを表示する
-            PreviewCloud? walls = null;
-            string wallError = "";
-            if (hasWalls)
-                try { walls = await Task.Run(() => PreviewCloud.Load(wallPath, null, cts.Token)); }
-                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { wallError = ex.Message; }
+            var (walls, wallError) = await LoadExtra(wallPath);
+            var (water, waterError) = await LoadExtra(waterPath);
+            // 補った点のファイルだけが読めないときは、元の点群だけを表示する
+            async Task<(PreviewCloud?, string)> LoadExtra(string file)
+            {
+                if (!File.Exists(file) || string.Equals(file, path, StringComparison.OrdinalIgnoreCase)) return (null, "");
+                try { return (await Task.Run(() => PreviewCloud.Load(file, null, cts.Token)), ""); }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { return (null, ex.Message); }
+            }
             if (_closed || cts != _loadCts) return;
             _cloud = cloud;
             _walls = walls;
-            MakeWallsButton.IsEnabled = !_makingWalls;
-            OriginalBox.IsEnabled = WallBox.IsEnabled = walls != null;
-            if (walls == null) OriginalBox.IsChecked = true; // 切り替えられないまま何も見えなくなるのを防ぐ
-            WallBox.ToolTip = walls != null ? $"計算で補った壁の点（{walls.Count:N0} 点）を表示します"
-                : hasWalls ? $"{Path.GetFileName(wallPath)} を読めませんでした: {wallError}" : "このファイルには、補った壁の点（.wall）がありません";
+            _water = water;
+            LoadTone();
+            SetMakeButtons(!_makingWalls);
+            ShowLayers(wallError, waterError);
             MessageText.Visibility = Visibility.Collapsed;
             ShowRange();
             Fit(top: false);
@@ -129,20 +139,83 @@ public partial class PreviewWindow : Window
 
     private bool _makingWalls;
 
+    private void SetMakeButtons(bool enabled) => MakeWallsButton.IsEnabled = MakeWaterButton.IsEnabled = enabled;
+
+    /// <summary>元の点群・壁・水面の切り替えを、読めているものに合わせる</summary>
+    private void ShowLayers(string wallError = "", string waterError = "")
+    {
+        WallBox.IsEnabled = _walls != null;
+        WaterBox.IsEnabled = _water != null;
+        OriginalBox.IsEnabled = _walls != null || _water != null;
+        if (!OriginalBox.IsEnabled) OriginalBox.IsChecked = true; // 切り替えられないまま何も見えなくなるのを防ぐ
+        WallBox.ToolTip = Tip(_walls, "壁", ".wall", wallError);
+        WaterBox.ToolTip = Tip(_water, "水面", ".water", waterError);
+        static string Tip(PreviewCloud? c, string what, string ext, string error) =>
+            c != null ? $"計算で補った{what}の点（{c.Count:N0} 点）を表示します"
+            : error != "" ? $"補った{what}の点（{ext}）を読めませんでした: {error}" : $"このファイルには、補った{what}の点（{ext}）がありません";
+    }
+
+    private bool ConfirmOverwrite(string path) => !File.Exists(path) ||
+        DarkMessageBox.Show(this, $"{path}\nは既にあります。作り直して上書きしますか？", "上書きの確認",
+            MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
+
+    /// <summary>開いている .pcb から水面の点を計算して .water に保存し、視点を変えずに重ねて表示する</summary>
+    private async void MakeWater_Click(object sender, RoutedEventArgs e)
+    {
+        if (_cloud is not { } cloud || _makingWalls || _savingTone) return;
+        string path = PreviewCloud.WaterPathOf(cloud.Path);
+        if (!ConfirmOverwrite(path) || _cloud != cloud) return;
+        var cts = _loadCts;
+        _makingWalls = true;
+        SetMakeButtons(false);
+        UpdateTone();
+        try
+        {
+            var progress = new Progress<string>(p => { if (_makingWalls) MakeWaterButton.Content = p; });
+            var (r, water) = await Task.Run(() =>
+            {
+                var r = cloud.WriteWater(path, ((IProgress<string>)progress).Report, cts.Token);
+                return (r, r.Water.Points > 0 ? PreviewCloud.Load(path, null, cts.Token) : null);
+            });
+            if (_closed || _cloud != cloud) return;
+            if (water == null)
+            {
+                DarkMessageBox.Show(this, "補う水域が見つかりませんでした。", "水面を作る", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            _water = water;
+            ShowLayers();
+            WaterBox.IsChecked = true;
+            RequestRender();
+            if (r.Problem != "")
+                DarkMessageBox.Show(this, $"水面は作りましたが、航空写真の色を使えなかったので、周りの点の色を付けました。\n{r.Problem}", "水面を作る",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!_closed) DarkMessageBox.Show(this, $"水面を作れませんでした。\n{ex.Message}", "水面を作る", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _makingWalls = false;
+            MakeWaterButton.Content = "水面を作る";
+            SetMakeButtons(_cloud != null);
+            UpdateTone();
+        }
+    }
+
     /// <summary>開いている .pcb から壁の点を計算して .wall に保存し、視点を変えずに重ねて表示する</summary>
     private async void MakeWalls_Click(object sender, RoutedEventArgs e)
     {
-        if (_cloud is not { } cloud || _makingWalls) return;
+        if (_cloud is not { } cloud || _makingWalls || _savingTone) return;
         string wallPath = PreviewCloud.WallPathOf(cloud.Path);
-        if (File.Exists(wallPath) &&
-            DarkMessageBox.Show(this, $"{wallPath}\nは既にあります。作り直して上書きしますか？", "上書きの確認",
-                MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
-            return;
-        if (_cloud != cloud) return; // 確認している間に別のファイルが開かれた
+        if (!ConfirmOverwrite(wallPath) || _cloud != cloud) return; // 確認している間に別のファイルが開かれることもある
         var cts = _loadCts;
         _makingWalls = true;
-        MakeWallsButton.IsEnabled = false;
+        SetMakeButtons(false);
         MakeWallsButton.Content = "壁を計算中…";
+        UpdateTone();
         try
         {
             var progress = new Progress<double>(p => { if (_makingWalls) MakeWallsButton.Content = p < 1 ? $"壁を計算中… {p * 100:0}%" : "保存中…"; });
@@ -160,9 +233,8 @@ public partial class PreviewWindow : Window
                 return;
             }
             _walls = walls;
-            OriginalBox.IsEnabled = WallBox.IsEnabled = true;
+            ShowLayers();
             WallBox.IsChecked = true;
-            WallBox.ToolTip = $"計算で補った壁の点（{walls.Count:N0} 点）を表示します";
             RequestRender();
         }
         catch (OperationCanceledException) { }
@@ -174,7 +246,8 @@ public partial class PreviewWindow : Window
         {
             _makingWalls = false;
             MakeWallsButton.Content = "壁を作る";
-            MakeWallsButton.IsEnabled = _cloud != null;
+            SetMakeButtons(_cloud != null);
+            UpdateTone();
         }
     }
 
@@ -228,19 +301,23 @@ public partial class PreviewWindow : Window
         float size = (float)SizeSlider.Value * cloud.Spacing;
         (float, float)? heights = ColorBox.SelectedIndex == 1 ? (_heightMin, _heightMax) : null;
         bool hide = HidesOutside;
-        bool original = OriginalBox.IsChecked == true, wall = _walls != null && WallBox.IsChecked == true;
+        bool original = OriginalBox.IsChecked == true;
         var shown = new List<PreviewCloud>();
         if (original) shown.Add(cloud);
-        if (wall) shown.Add(_walls!);
+        if (_walls != null && WallBox.IsChecked == true) shown.Add(_walls);
+        if (_water != null && WaterBox.IsChecked == true) shown.Add(_water);
+        long extra = shown.Where(c => c != cloud).Sum(c => (long)c.Count);
+        var (fromOriginal, tone) = ToneForDrawing(cloud);
+        var spot = _spot is int r && _toneModel is { } model ? (model, r) : default((ToneModel, int)?);
         var sw = Stopwatch.StartNew();
-        double ratio = await Task.Run(() => _renderer.Render(shown, cam, w, h, size, heights, hide, maxPoints, cancel));
+        double ratio = await Task.Run(() => _renderer.Render(shown, cam, w, h, size, heights, hide, maxPoints, cancel, fromOriginal, tone, spot));
         if (ratio < 0 || _closed || _cloud != cloud) return -1;
         if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
             View.Source = _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
         _bitmap.WritePixels(new Int32Rect(0, 0, w, h), _renderer.Pixels, w * 4, 0);
         _drawnCamera = cam;
         var s = cloud.Max - cloud.Min;
-        StatusText.Text = $"{shown.Sum(c => (long)c.Count):N0} 点{(!wall ? "" : original ? $"（うち補完 {_walls!.Count:N0} 点）" : "（補完した点のみ）")}　{s.X:N0} × {s.Z:N0} m、高低差 {s.Y:N0} m　" +
+        StatusText.Text = $"{shown.Sum(c => (long)c.Count):N0} 点{(extra == 0 ? "" : original ? $"（うち補完 {extra:N0} 点）" : "（補完した点のみ）")}　{s.X:N0} × {s.Z:N0} m、高低差 {s.Y:N0} m　" +
                           (ratio < 1 ? $"簡略表示 {ratio * 100:0}%" : hide ? "範囲内の全点を表示" : "全点を表示") + $"（{sw.ElapsedMilliseconds} ms）";
         return ratio;
     }
@@ -249,6 +326,7 @@ public partial class PreviewWindow : Window
     private void Surface_MouseDown(object sender, MouseButtonEventArgs e)
     {
         _last = e.GetPosition(Surface);
+        if (_picking != Picking.None && e.ChangedButton == MouseButton.Left) { PickRegion(_last); return; }
         if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2) { CenterAt(_last); return; }
         Surface.CaptureMouse();
     }
@@ -299,15 +377,24 @@ public partial class PreviewWindow : Window
     /// <summary>画面のその位置に見えている点を注視点にして、少し近づく</summary>
     private void CenterAt(Point p)
     {
-        if (_cloud == null || _bitmap == null || _rendering) return; // 描いている途中は奥行きが揃っていない
-        float x = (float)(p.X * _renderer.Width / Surface.ActualWidth), y = (float)(p.Y * _renderer.Height / Surface.ActualHeight);
-        if (_renderer.DepthAt((int)x, (int)y) is not float depth) return;
-        var cam = _drawnCamera;
-        float k = depth / OrbitCamera.Focal(_renderer.Height);
-        _camera.Target = cam.Eye + cam.Forward * depth
-                         + cam.Right * ((x - _renderer.Width / 2f) * k) - cam.Up * ((y - _renderer.Height / 2f) * k);
+        if (PointAt(p, out float depth) is not { } target) return;
+        _camera.Target = target;
         _camera.Distance = Math.Max(0.5f, depth * 0.6f);
         RequestRender();
+    }
+
+    /// <summary>画面のその位置に見えている点の座標。点がなければ null</summary>
+    private Vector3? PointAt(Point p, out float depth)
+    {
+        depth = 0;
+        if (_cloud == null || _bitmap == null || _rendering) return null; // 描いている途中は奥行きが揃っていない
+        float x = (float)(p.X * _renderer.Width / Surface.ActualWidth), y = (float)(p.Y * _renderer.Height / Surface.ActualHeight);
+        if (_renderer.DepthAt((int)x, (int)y) is not float d) return null;
+        depth = d;
+        var cam = _drawnCamera;
+        float k = depth / OrbitCamera.Focal(_renderer.Height);
+        return cam.Eye + cam.Forward * depth
+               + cam.Right * ((x - _renderer.Width / 2f) * k) - cam.Up * ((y - _renderer.Height / 2f) * k);
     }
 
     private void Color_Changed(object sender, SelectionChangedEventArgs e)
